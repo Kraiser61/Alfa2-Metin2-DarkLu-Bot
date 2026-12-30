@@ -1,0 +1,19 @@
+# Python runtime / portable interpreter
+.venv/
+.python311/
+__pycache__/
+*.pyc
+*.pyo
+
+# Library caches
+.config/
+
+# Runtime artifacts (created by the app while running)
+logs/
+captures/alerts/
+captures/test_samples/self_test_detected.png
+
+# Build / release staging
+dist/
+release/
+*.zip

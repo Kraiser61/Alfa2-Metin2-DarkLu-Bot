@@ -1,0 +1,24 @@
+{
+  "qa_enabled": true,
+  "ocr_mode": "onnx",
+  "min_confidence": 0.5,
+  "det_limit_side_len": 736,
+  "det_thresh": 0.3,
+  "det_box_thresh": 0.5,
+  "mouse_jitter_px": 4.0,
+  "mouse_min_delay": 0.35,
+  "mouse_max_delay": 0.9,
+  "mouse_speed_factor": 1.0,
+  "supported_test_types": [
+    "sayi",
+    "sekil",
+    "sayma",
+    "farkli",
+    "kaydir",
+    "cevir",
+    "rakam_yaz",
+    "islem"
+  ],
+  "resume_after_solve": true,
+  "fallback_to_alarm": true
+}

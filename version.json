@@ -1,0 +1,9 @@
+{
+  "version": "4.0.7",
+  "repo": "Kraiser61/Alfa2-Metin2-DarkLu-Bot",
+  "version_url": "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/latest/download/version.json",
+  "zip_url": "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/download/v4.0.7/darklu_patch_v4.0.7.zip",
+  "sha256": "",
+  "deps_changed": false,
+  "notes": "Ilk surum: bot kontrolu otomatik cozme (sayi, sekil, sayma, farkli, kaydir, cevir, rakam_yaz, islem)."
+}

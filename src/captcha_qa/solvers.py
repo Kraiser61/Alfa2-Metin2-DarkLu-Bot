@@ -1,0 +1,1857 @@
+"""Test tipi algılama ve çözümleyiciler (BOT TEST ile birebir uyumlu).
+
+Test tipleri:
+  sayi      -> "Rakamlara küçükten büyüğe tıkla" (dağınık rakamlar; harfler dikkat dağıtıcı)
+  sekil     -> "YEŞİL ÜÇGENE tıkla"              (renk + şekil seçimi)
+  sayma     -> "Bu eşyadan kaç tane var?"        (nesne sayma + sayı tuş takımı)
+  farkli    -> "Farklı olan eşyaya tıkla"
+  kaydir    -> "Parçayı boşluğa kaydır"          (sürükle-bırak)
+  cevir     -> "Oku yukarı çevir"                (döndürme butonları + Tamam)
+  rakam_yaz -> "Resimdeki rakamları yaz"         (rakam dizisi + tuş takımı)
+  islem     -> "İşlemin sonucunu yaz"            (math_expr çözücüsü kullanılır)
+  soru_yok / test_degil / bilinmiyor
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from .recognize import _extract
+
+
+@dataclass
+class Detection:
+    """Tespit edilen bir öğe."""
+
+    label: str
+    center: tuple[int, int]
+    box: tuple[int, int, int, int]
+    confidence: float = 1.0
+    kind: str = "number"  # number | letter | shape | object
+    matched: bool | None = None  # sayma: referansla eşleşiyor mu
+    extra: dict = field(default_factory=dict)
+
+
+@dataclass
+class SolveResult:
+    """Tek bir testin çözüm sonucu."""
+
+    test_type: str  # sayi | sekil | sayma | farkli | kaydir | cevir | rakam_yaz | soru_yok | test_degil
+    instruction: str = ""
+    detections: list[Detection] = field(default_factory=list)
+    click_order: list[Detection] = field(default_factory=list)
+    answer: int | None = None  # sayma / rakam_yaz testi için
+    notes: list[str] = field(default_factory=list)
+    elapsed_ms: int = 0
+    drag_from: tuple[int, int] | None = None  # kaydir: parça merkezi
+    drag_to: tuple[int, int] | None = None    # kaydir: boşluk merkezi
+
+    @property
+    def numbers(self) -> list[int]:
+        return [int(d.label) for d in self.detections if d.kind == "number"]
+
+    @property
+    def letters(self) -> list[str]:
+        return [d.label for d in self.detections if d.kind == "letter"]
+
+    def actual_answer(self) -> list[int] | None:
+        """Beklenen değerlerle karşılaştırılabilir gerçek sonuç."""
+        if self.test_type == "sayi":
+            return [int(d.label) for d in self.click_order]
+        if self.test_type == "sekil":
+            return [len(self.click_order)]
+        if self.test_type in ("sayma", "farkli", "cevir", "rakam_yaz"):
+            return [self.answer] if self.answer is not None else None
+        if self.test_type == "kaydir" and self.drag_from and self.drag_to:
+            return [self.drag_from[0], self.drag_from[1], self.drag_to[0], self.drag_to[1]]
+        return None
+
+
+# ---------- başlık okuma ve test tipi sınıflandırma ----------
+
+import unicodedata
+
+_TURKISH_FOLD = str.maketrans(
+    "çÇğĞıİöÖşŞüÜ", "cCgGiIoOsSuU"
+)
+
+
+def fold(text: str) -> str:
+    """Türkçe karakterleri ve aksanları (Í, É...) ASCII'ye katlar."""
+    t = unicodedata.normalize("NFKD", text)
+    t = "".join(c for c in t if not unicodedata.combining(c))
+    return t.translate(_TURKISH_FOLD).lower()
+
+
+def extract_title(pil_img, engine) -> str:
+    """Görselin üst bandındaki talimat metnini bellek içi OCR ile okur."""
+    from PIL import Image
+
+    from PIL import ImageOps
+
+    w, h = pil_img.size
+    band = pil_img.crop((0, 0, w, max(20, int(h * 0.16))))
+    band = ImageOps.grayscale(band).convert("RGB")
+    # küçük metni büyüt, OCR şansını artır (gri tonlama süslü renkli
+    # başlıkta RapidOCR'ın boş dönmesini engeller)
+    band = band.resize(
+        (band.width * 4, band.height * 4), Image.Resampling.BICUBIC
+    )
+    if hasattr(engine, "read_title"):
+        title = str(engine.read_title(band)).strip()
+        if title:
+            return title
+    result = engine(band, use_cls=False)
+    texts = [
+        text
+        for _box, text, score in _extract(result)
+        if score >= 0.4 and text.strip()
+    ]
+    return " ".join(texts).strip()
+
+
+def classify_test_type(instruction: str) -> str:
+    """Talimat metninden test tipini tahmin eder.
+
+    Sıralama önemli: "Resimdeki rakamları yaz" içinde de "rakam" geçer,
+    bu yüzden önce o kontrol edilir. "Rakamlara küçükten büyüğe tıkla"
+    ise sayi tipine düşer.
+    """
+    t = fold(instruction)
+    # mağaza / çevrimdışı ekranları bot kontrol testi değildir
+    if any(k in t for k in ("magaza", "cevrimdisi", "cevrim disi", "kalan sure",
+                            "bakiye", "deposu", "isinlan")):
+        return "test_degil"
+    if "farkli" in t and ("esya" in t or "olan" in t):
+        return "farkli"
+    if "kaydir" in t or ("parca" in t and "bosluk" in t):
+        return "kaydir"
+    if ("oku" in t and "yukari" in t) or "yukari cevir" in t:
+        return "cevir"
+    if "resimdeki" in t and "rakam" in t:
+        return "rakam_yaz"
+    if any(k in t for k in ("islemin sonucunu", "islem sonucunu", "sonucunu yaz", "islemin sonucu")):
+        return "islem"
+    if any(k in t for k in ("kucukten", "buyuge", "rakam", "sayi")):
+        return "sayi"
+    if any(k in t for k in ("kac tane", "kac adet", "kactane", "tane")):
+        return "sayma"
+    if any(k in t for k in ("ucgen", "kare", "daire", "cember")):
+        return "sekil"
+    return "bilinmiyor"
+
+
+# ---------- yardımcılar ----------
+
+def dialog_field(pil_img, seed=None):
+    """Soru penceresinin iç bölgesini (maske + kutu) bulur.
+
+    1) Tohum noktasından toleranslı dolgu ile iç arka planı bulur
+       (çerçeve sınır oluşturur, dış sahne girmez).
+    2) İçerideki parlak "delikler" (şekiller, eşyalar) alana dahil edilir;
+       dış sahnedeki parlak öğeler (hasar yazıları vb.) elenir.
+
+    Sonuç saçmasa (None, None) döner — çağıran kısıtlamayı atlar.
+    """
+    import cv2
+    import numpy as np
+
+    arr = np.array(pil_img.convert("RGB"))
+    h, w = arr.shape[:2]
+    gray = cv2.cvtColor(arr, cv2.COLOR_RGB2GRAY)
+
+    # aday tohumlar: verilen + dikey/yatay tarama (tohum şekle denk
+    # gelirse bir sonrakini dene)
+    seeds = []
+    if seed is not None:
+        seeds.append((int(seed[0]), int(seed[1])))
+    seeds += [(w // 2, int(h * f)) for f in (0.30, 0.38, 0.45, 0.55, 0.65)]
+    seeds += [(int(w * 0.30), int(h * 0.50)), (int(w * 0.70), int(h * 0.50))]
+
+    interior = None
+    for sx, sy in seeds:
+        sx = max(0, min(sx, w - 1))
+        sy = max(0, min(sy, h - 1))
+        flood = np.zeros((h + 2, w + 2), np.uint8)
+        try:
+            cv2.floodFill(gray, flood, (sx, sy), 255,
+                          loDiff=40, upDiff=40,
+                          flags=4 | cv2.FLOODFILL_MASK_ONLY)
+        except cv2.error:
+            continue
+        cand = flood[1:-1, 1:-1] > 0
+        frac = float(cand.mean())
+        if 0.15 <= frac <= 0.90:
+            interior = cand
+            break
+    if interior is None:
+        return None, None
+
+    # 2) dış bölge: tersin köşesinden dolgu (sahne + çerçeve parlak halkası)
+    inv = (~interior).astype(np.uint8)
+    ff = np.zeros((h + 2, w + 2), np.uint8)
+    cv2.floodFill(inv, ff, (0, 0), 255, flags=4 | cv2.FLOODFILL_MASK_ONLY)
+    ext = ff[1:-1, 1:-1] > 0
+
+    # alan = iç arka plan + içeride kalan parlak delikler
+    field = np.where(ext & (~interior), 0, 255).astype(np.uint8)
+    frac = float(field.mean()) / 255.0
+    if not (0.15 <= frac <= 0.98):
+        return None, None
+    ys, xs = np.where(field > 0)
+    box = (int(xs.min()), int(ys.min()),
+           int(xs.max() - xs.min() + 1), int(ys.max() - ys.min() + 1))
+    return field, box
+
+def _glyph_crops(pil_img) -> list[tuple[tuple[int, int, int, int],
+                                         "np.ndarray"]]:
+    """Renkli, parlak tekil glifleri bulur (dağınık rakamlar/harfler).
+
+    İki aşamalı:
+      1) Tohum: 5x5 elips açma işlemi ince dalgalı çizgileri siler,
+         geriye glif çekirdekleri kalır (çizgiyle birleşen glifler
+         buradan bulunur).
+      2) Çıkarma: her tohumun çevresi genişletilir, ham maske içinde
+         tohum rengine uzak pikseller (dalgalı çizgi) ayıklanır,
+         en yakın büyük bileşen saf glif olarak alınır.
+
+    Döndürür: [(sıkı_kutu, kutu_içi_glif_maskesi), ...]
+    """
+    import cv2
+    import numpy as np
+
+    img = np.array(pil_img.convert("RGB"))
+    h, w = img.shape[:2]
+    hsv = cv2.cvtColor(img, cv2.COLOR_RGB2HSV)
+    V, S = hsv[..., 2], hsv[..., 1]
+    mask = ((V > 90) & (S > 60)).astype(np.uint8) * 255
+
+    mask[: int(h * 0.17), :] = 0  # başlık bandı
+    mask[int(h * 0.80):, :] = 0  # alt buton bandı
+
+    opened = cv2.morphologyEx(
+        mask, cv2.MORPH_OPEN,
+        cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
+
+    def glyph_like(contours):
+        out = []
+        for c in contours:
+            area = cv2.contourArea(c)
+            if not (50 <= area <= 9000):
+                continue
+            x, y, cw, ch = cv2.boundingRect(c)
+            if not (8 <= cw <= 90 and 8 <= ch <= 90):
+                continue
+            # uzun/ince = dalgalı çizgi parçası
+            if max(cw, ch) / max(1, min(cw, ch)) > 3.2:
+                continue
+            # seyrek dolgu = çizgi artığı (glifler daha dolu)
+            if area / max(1, cw * ch) < 0.25:
+                continue
+            out.append((area, c, (x, y, cw, ch)))
+        return out
+
+    seeds = glyph_like(cv2.findContours(opened, cv2.RETR_EXTERNAL,
+                                        cv2.CHAIN_APPROX_SIMPLE)[0])
+    seeds += glyph_like(cv2.findContours(mask, cv2.RETR_EXTERNAL,
+                                         cv2.CHAIN_APPROX_SIMPLE)[0])
+    seeds.sort(key=lambda t: t[0], reverse=True)
+
+    margin = 14
+    kept = []
+    centers: list[tuple[int, int]] = []
+    for _area, _c, (x, y, cw, ch) in seeds:
+        cx, cy = x + cw // 2, y + ch // 2
+        if any(abs(cx - sx) < 14 and abs(cy - sy) < 14
+               for sx, sy in centers):
+            continue
+
+        # genişletilmiş bölge
+        rx0, ry0 = max(0, x - margin), max(0, y - margin)
+        rx1, ry1 = min(w, x + cw + margin), min(h, y + ch + margin)
+        roi = img[ry0:ry1, rx0:rx1].astype(np.float32)
+        roi_mask = mask[ry0:ry1, rx0:rx1]
+
+        # referans renk: tohum kutusundaki ham maske pikselleri
+        seed_px = img[y:y + ch, x:x + cw].astype(np.float32)[
+            mask[y:y + ch, x:x + cw] > 0]
+        if len(seed_px) < 10:
+            continue
+        ref = np.median(seed_px, axis=0)
+        dist = np.linalg.norm(roi - ref, axis=2)
+        cleaned = ((roi_mask > 0) & (dist < 70)).astype(np.uint8)
+
+        # büyük bileşenleri bul, tohum merkezine en yakınıni al
+        n, labels, stats, cents = cv2.connectedComponentsWithStats(
+            cleaned, connectivity=8)
+        best = None
+        best_key = None
+        for i in range(1, n):
+            area_i = stats[i, cv2.CC_STAT_AREA]
+            bw_i = stats[i, cv2.CC_STAT_WIDTH]
+            bh_i = stats[i, cv2.CC_STAT_HEIGHT]
+            if area_i < 60:
+                continue
+            if area_i / max(1, bw_i * bh_i) < 0.22:
+                continue  # seyrek = çizgi artığı
+            d = float(np.hypot(cents[i][0] - (cx - rx0),
+                               cents[i][1] - (cy - ry0)))
+            key = (d, -area_i)  # önce yakınlık, sonra büyük alan
+            if best_key is None or key < best_key:
+                best_key = key
+                best = i
+        if best is None:
+            continue
+
+        comp = ((labels == best) * 255).astype(np.uint8)
+        xs = np.where(comp.any(axis=0))[0]
+        ys = np.where(comp.any(axis=1))[0]
+        bx0, bx1 = int(xs.min()), int(xs.max()) + 1
+        by0, by1 = int(ys.min()), int(ys.max()) + 1
+        tight = (rx0 + bx0, ry0 + by0, bx1 - bx0, by1 - by0)
+        glyph_mask = comp[by0:by1, bx0:bx1]
+
+        kept.append((tight, glyph_mask))
+        centers.append((cx, cy))
+
+    # sonuçlar aynı glife ait olabilir (tohum merkezleri ayrık kaldıysa):
+    # kutuları kesişenleri alanca büyüğüyle tekilleştir
+    kept.sort(key=lambda t: int((t[1] > 0).sum()), reverse=True)
+    final = []
+    for box, gmask in kept:
+        x0, y0, bw, bh = box
+        dup = False
+        for fbox, _ in final:
+            fx0, fy0, fw, fh = fbox
+            ow = max(0, min(x0 + bw, fx0 + fw) - max(x0, fx0))
+            oh = max(0, min(y0 + bh, fy0 + fh) - max(y0, fy0))
+            inter = ow * oh
+            if inter > 0.45 * min(bw * bh, fw * fh):
+                dup = True
+                break
+        if not dup:
+            final.append((box, gmask))
+    return final
+
+
+_CONFUSABLE = {  # OCR'un sık karıştırdığı rakam -> harf çiftleri
+    "2": ["Z", "z"], "5": ["S"], "8": ["B"], "6": ["G", "b"],
+    "0": ["O"], "1": ["I", "l"], "4": ["A"], "9": ["g"], "3": ["8"],
+    "7": ["T"],
+}
+
+_FONT_FILES = [
+    r"C:\Windows\Fonts\arial.ttf", r"C:\Windows\Fonts\ariali.ttf",
+    r"C:\Windows\Fonts\arialbd.ttf", r"C:\Windows\Fonts\times.ttf",
+    r"C:\Windows\Fonts\timesi.ttf", r"C:\Windows\Fonts\segoeui.ttf",
+    r"C:\Windows\Fonts\segoeuii.ttf", r"C:\Windows\Fonts\verdana.ttf",
+    r"C:\Windows\Fonts\comic.ttf", r"C:\Windows\Fonts\georgia.ttf",
+    r"C:\Windows\Fonts\georgiai.ttf", r"C:\Windows\Fonts\trebuc.ttf",
+    r"C:\Windows\Fonts\trebucit.ttf", r"C:\Windows\Fonts\consola.ttf",
+    r"C:\Windows\Fonts\calibri.ttf", r"C:\Windows\Fonts\calibrii.ttf",
+    r"C:\Windows\Fonts\tahoma.ttf", r"C:\Windows\Fonts\impact.ttf",
+    r"C:\Windows\Fonts\cour.ttf", r"C:\Windows\Fonts\bookos.ttf",
+]
+_TPL_CACHE: dict = {}
+
+
+def _normalize_mask(mask, size: int = 64):
+    """Glif maskesini kareye ortalanmış64x64 ikili diziye çevirir."""
+    import numpy as np
+    from PIL import Image
+
+    ys, xs = np.where(mask > 0)
+    if len(xs) == 0:
+        return np.zeros((size, size), np.uint8)
+    sub = mask[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
+    hh, ww = sub.shape
+    scale = size / max(hh, ww)
+    nh = max(1, int(round(hh * scale)))
+    nw = max(1, int(round(ww * scale)))
+    im = Image.fromarray((sub > 0).astype(np.uint8) * 255).resize(
+        (nw, nh), Image.Resampling.LANCZOS)
+    canvas = Image.new("L", (size, size), 0)
+    canvas.paste(im, ((size - nw) // 2, (size - nh) // 2))
+    return (np.array(canvas) > 90).astype(np.uint8)
+
+
+def _template_bank(chars: str) -> dict:
+    """İstenen karakterler için şablon bankası (yavaş, önbellekli)."""
+    import numpy as np
+    from PIL import Image, ImageDraw, ImageFont
+
+    out = {}
+    for ch in chars:
+        if ch in _TPL_CACHE:
+            out[ch] = _TPL_CACHE[ch]
+            continue
+        tpls = []
+        for fp in _FONT_FILES:
+            for size in (90, 140):
+                try:
+                    font = ImageFont.truetype(fp, size)
+                except OSError:
+                    continue
+                im = Image.new("L", (size * 3, size * 3), 255)
+                ImageDraw.Draw(im).text((size, size // 2), ch,
+                                        font=font, fill=0)
+                m = (np.array(im) < 128).astype(np.uint8)
+                tpls.append(_normalize_mask(m))
+        _TPL_CACHE[ch] = tpls
+        out[ch] = tpls
+    return out
+
+
+def _template_scores(glyph_mask, chars) -> dict:
+    """Glifin her karaktere en yüksek IoU puanı."""
+    import numpy as np
+
+    q = _normalize_mask(glyph_mask)
+    if not q.any():
+        return {c: 0.0 for c in chars}
+    bank = _template_bank(chars)
+    scores = {}
+    for ch in chars:
+        best = 0.0
+        for t in bank[ch]:
+            u = np.logical_or(q, t).sum()
+            if not u:
+                continue
+            best = max(best, float(np.logical_and(q, t).sum()) / float(u))
+        scores[ch] = best
+    return scores
+
+
+def _template_best(glyph_mask) -> tuple[str, float]:
+    """OCR hiç okuyamazsa şablonla en iyi karakter."""
+    chars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    scores = _template_scores(glyph_mask, chars)
+    best = max(scores, key=scores.get)
+    return best, scores[best]
+
+
+def _classify_glyph(pil_img, box, glyph_mask, engine) -> tuple[str, str, float]:
+    """Tek glifi büyütüp OCR ile rakam/harf olarak sınıflandırır.
+
+    glyph_mask: kutu içindeki saf glif pikselleri (255 = glif).
+
+    Strateji:
+      1) "yumuşak" varyant (anti-alias korunur) iki ölçekte denenir.
+      2) Emin olunmayan sonuçlar için "konturlu" ve "sert siyah"
+         varyantları denenir.
+      3) Hâlâ emin olunamayan rakamlar şablon eşleştirmesiyle
+         bilinen karıştırma çiftine (ör. 2/Z) karşı sınanır.
+      4) Hiç okunamazsa şablonun en iyi tahmini alınır.
+
+    Döndürür: (etiket, tür, güven); tür: number | letter | none
+    """
+    import cv2
+    import numpy as np
+    from PIL import Image, ImageOps
+
+    x, y, w, h = box
+    pad = 6
+    W, H = pil_img.size
+    x0, y0 = max(0, x - pad), max(0, y - pad)
+    x1, y1 = min(W, x + w + pad), min(H, y + h + pad)
+    crop = np.array(pil_img.crop((x0, y0, x1, y1)))
+
+    # maskeyi pad ile taşı
+    full_mask = np.zeros(crop.shape[:2], dtype=np.uint8)
+    ph, pw = min(h, crop.shape[0]), min(w, crop.shape[1])
+    full_mask[pad:pad + ph, pad:pad + pw] = glyph_mask[:ph, :pw]
+
+    # --- varyantlar ---
+    arr = crop.astype(np.float32)
+    if full_mask.any():
+        ref = np.median(arr[full_mask > 0], axis=0)
+        dist = np.linalg.norm(arr - ref, axis=2)
+        soft = np.where((dist < 110)[..., None], crop,
+                        np.array([255, 255, 255], np.uint8))
+    else:
+        soft = crop
+
+    dil = cv2.dilate(full_mask, np.ones((3, 3), np.uint8))
+    outline = ((dil > 0) & (full_mask == 0)).astype(np.uint8) * 255
+    konturlu = np.where((full_mask > 0) | (outline > 0), 0,
+                        255).astype(np.uint8)
+    sert = np.where(full_mask > 0, 0, 255).astype(np.uint8)
+
+    variants = {
+        "yumuşak": (soft, (5, 8)),
+        "konturlu": (konturlu, (5,)),
+        "sert": (sert, (5,)),
+    }
+
+    def ocr_once(src, scale):
+        im = Image.fromarray(src.astype("uint8"))
+        im = im.resize((im.width * scale, im.height * scale),
+                       Image.Resampling.LANCZOS)
+        if im.mode != "RGB":
+            im = im.convert("RGB")
+        im = ImageOps.expand(im, border=24, fill=(255, 255, 255))
+        # Tek glif kırpımında tespit (det) aşaması gereksiz ve yavaş;
+        # yalnızca tanıma (rec) çalıştır (~0.02s/kırpım).
+        try:
+            result = engine(im, use_det=False, use_cls=False)
+        except TypeError:
+            result = engine(im, use_cls=False)
+        items = [
+            (text.strip(), score)
+            for _box, text, score in _extract(result)
+            if text.strip()
+        ]
+        if not items:
+            return ("", "none", 0.0)
+        items.sort(key=lambda t: (len(t[0]), -t[1]))
+        text, score = items[0]
+        if len(text) == 1 and text.isdigit():
+            return (text, "number", float(score))
+        if len(text) == 1 and text.isalpha() and text.isascii():
+            return (text.upper() if text.islower() else text,
+                    "letter", float(score))
+        if text.isdigit() and len(text) <= 2:
+            return (text, "number", float(score))
+        return ("", "none", float(score))
+
+    all_cands: list[tuple[str, str, float]] = []
+
+    def run(names):
+        best = ("", "none", 0.0)
+        for name in names:
+            src, scales = variants[name]
+            for s in scales:
+                cand = ocr_once(src, s)
+                if cand[0]:
+                    all_cands.append(cand)
+                if cand[2] > best[2]:
+                    best = cand
+        return best
+
+    best = run(["yumuşak"])
+    if best[2] < 0.96:
+        better = run(["konturlu", "sert"])
+        # Farklı bir etiket yalnızca belirgin farkla (>=0.08) kazanabilir:
+        # aksi halde temiz renkli "yumuşak" okuma korunur. Örn. '3'
+        # yumuşakta '3' (0.95), sertte 'J' (0.97) -> '3' kalır.
+        if (better[2] > best[2] + 0.08
+                or (better[0] == best[0] and better[2] > best[2])
+                or best[1] == "none"):
+            best = better
+
+    # Düşük güvenli karışabilir harf (9->S, 2->Z, 5->S, 3->J...) yerine aynı
+    # glif için OCR'ın rakam adayı varsa rakamı tercih et.
+    if best[1] == "letter" and best[0] in _DIGIT_FROM_LETTER and best[2] < 0.92:
+        digit_cands = [c for c in all_cands
+                       if c[1] == "number" and c[0].isdigit() and len(c[0]) == 1
+                       and c[2] >= best[2] - 0.15]
+        if digit_cands:
+            best = max(digit_cands, key=lambda c: c[2])
+
+    # --- emin olunamayan rakam: şablonla bilinen karıştırma çiftini sına ---
+    if best[1] == "number" and best[2] < 0.85:
+        for rival in _CONFUSABLE.get(best[0], []):
+            scores = _template_scores(glyph_mask, (best[0], rival))
+            if scores.get(rival, 0.0) > scores.get(best[0], 0.0) + 0.12:
+                kind = "letter" if rival.isalpha() else "number"
+                return (rival, kind, best[2])
+
+    # --- hiç okunamadı: şablonun en iyi tahmini ---
+    if best[1] == "none":
+        ch, sc = _template_best(glyph_mask)
+        if ch.isdigit():
+            return (ch, "number", sc)
+        return (ch, "letter", sc)
+    return best
+
+
+# ---------- test tipi 1: sayı sıralama ----------
+
+def solve_numbers(pil_img, engine) -> SolveResult:
+    """Dağınık rakamları bulur, küçükten büyüğe tıklama sırası üretir."""
+    import time
+
+    started = time.perf_counter()
+    result = SolveResult(test_type="sayi")
+
+    found: list[Detection] = []
+    for box, glyph_mask in _glyph_crops(pil_img):
+        label, kind, conf = _classify_glyph(pil_img, box, glyph_mask, engine)
+        if kind == "none":
+            continue
+        x, y, w, h = box
+        found.append(
+            Detection(
+                label=label,
+                center=(x + w // 2, y + h // 2),
+                box=(x, y, x + w, y + h),
+                confidence=conf,
+                kind=kind,
+            )
+        )
+
+    digits = [d for d in found if d.kind == "number"]
+    letters = [d for d in found if d.kind == "letter"]
+    # rakamlar küçükten büyüğe; eşit değerlerde soldan sağa
+    digits.sort(key=lambda d: (int(d.label), d.center[0]))
+    letters.sort(key=lambda d: d.center[0])
+
+    result.detections = digits + letters
+    result.click_order = digits
+    if letters:
+        result.notes.append(
+            "harf olarak okunanlar (tıklanmayacak): "
+            + ", ".join(d.label for d in letters)
+        )
+    result.elapsed_ms = int((time.perf_counter() - started) * 1000)
+    return result
+
+
+# ---------- test tipi 2: renk + şekil seçimi ----------
+
+_COLOR_RANGES = {  # OpenCV HSV H aralığı (0-179)
+    "yesil": [(40, 80)],
+    "kirmizi": [(0, 10), (170, 179)],
+    "mavi": [(95, 125)],
+    "sari": [(20, 35)],
+    "mor": [(125, 155)],
+    "turuncu": [(10, 20)],
+    "pembe": [(155, 170)],
+}
+
+_COLOR_WORDS = {
+    "yesil": "yesil", "kirmizi": "kirmizi", "kırmızı": "kirmizi",
+    "mavi": "mavi", "sari": "sari", "sarı": "sari",
+    "mor": "mor", "turuncu": "turuncu", "pembe": "pembe",
+}
+
+_SHAPE_WORDS = {
+    "ucgen": "triangle", "üçgen": "triangle",
+    "kare": "square", "daire": "circle", "cember": "circle",
+}
+
+
+def parse_shape_instruction(instruction: str) -> tuple[str, str]:
+    """Talimattan (renk, şekil) çiftini çıkarır; bulunamazsa varsayılan."""
+    t = fold(instruction)
+    color = "yesil"
+    shape = "triangle"
+    for word, key in _COLOR_WORDS.items():
+        if fold(word) in t:
+            color = key
+            break
+    for word, key in _SHAPE_WORDS.items():
+        if fold(word) in t:
+            shape = key
+            break
+    return color, shape
+
+
+def _shape_fill_score(contour, shape: str, img_shape=None) -> float:
+    """Konturu hedef şekle benzerlik puanı (0-1) ile değerlendirir.
+
+    img_shape verilirse (h, w), görselin büyük kısmını kaplayan uzun
+    şeritler vb. sahte adaylar boyut kontrolüyle elenir.
+    """
+    import cv2
+
+    area = cv2.contourArea(contour)
+    if area < 50:
+        return 0.0
+    x, y, cw, ch = cv2.boundingRect(contour)
+    if img_shape is not None:
+        ih, iw = img_shape[:2]
+        if cw > 0.7 * iw or ch > 0.7 * ih:
+            return 0.0  # görselin neredeyse tamamını kaplayan öğe
+        if area > 0.20 * iw * ih:
+            return 0.0
+    if shape == "triangle":
+        if max(cw, ch) > 2.5 * max(1, min(cw, ch)):
+            return 0.0  # uzun şerit üçgen değil
+        peri = cv2.arcLength(contour, True)
+        for eps in (0.02, 0.03, 0.04, 0.06):
+            approx = cv2.approxPolyDP(contour, eps * peri, True)
+            if len(approx) == 3:
+                # alan / çevreleyen dikdörtgen alanı ~0.5 üçgen için
+                return min(1.0, area / max(1.0, 0.45 * cw * ch))
+        return 0.0
+    if shape == "square":
+        peri = cv2.arcLength(contour, True)
+        approx = cv2.approxPolyDP(contour, 0.03 * peri, True)
+        if len(approx) != 4:
+            return 0.0
+        fill = area / max(1.0, cw * ch)
+        aspect = min(cw, ch) / max(1, max(cw, ch))
+        return max(0.0, min(1.0, fill * aspect * 1.4))
+    if shape == "circle":
+        peri = cv2.arcLength(contour, True)
+        if peri <= 0:
+            return 0.0
+        circularity = 4 * 3.14159 * area / (peri * peri)
+        return max(0.0, min(1.0, circularity))
+    return 0.0
+
+
+def solve_shape(pil_img, instruction: str) -> SolveResult:
+    """Talimattaki renk+şekle uyan nesneleri bulur (ör. yeşil üçgen)."""
+    import time
+
+    import cv2
+    import numpy as np
+
+    started = time.perf_counter()
+    color, shape = parse_shape_instruction(instruction)
+    result = SolveResult(test_type="sekil", instruction=instruction)
+    result.notes.append(f"aranan: {color} {shape}")
+
+    img = np.array(pil_img.convert("RGB"))
+    h, w = img.shape[:2]
+    hsv = cv2.cvtColor(img, cv2.COLOR_RGB2HSV)
+
+    mask = np.zeros((h, w), np.uint8)
+    for lo, hi in _COLOR_RANGES.get(color, [(40, 80)]):
+        mask |= cv2.inRange(hsv, np.array([lo, 60, 60]),
+                            np.array([hi, 255, 255]))
+
+    mask[: int(h * 0.17), :] = 0  # başlık bandı
+    # dış sahneyi ele (hasar yazıları, canavarlar)
+    field, _fbox = dialog_field(pil_img, seed=(w // 2, int(h * 0.45)))
+    if field is not None:
+        mask[field == 0] = 0
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+
+    # Dalga çizgisi/çizgi parçaları şekle yapışabiliyor; erozyonla
+    # ayır, her ölçekten aday topla, en yüksek puanlıları tut.
+    cands = []
+    for k in (0, 2, 4):
+        m = mask if k == 0 else cv2.erode(
+            mask, np.ones((2 * k + 1, 2 * k + 1), np.uint8))
+        contours, _ = cv2.findContours(m, cv2.RETR_EXTERNAL,
+                                       cv2.CHAIN_APPROX_SIMPLE)
+        for c in contours:
+            score = _shape_fill_score(c, shape, img.shape)
+            if score < 0.6:
+                continue
+            x, y, cw, ch = cv2.boundingRect(c)
+            x, y = max(0, x - k), max(0, y - k)
+            cw, ch = cw + 2 * k, ch + 2 * k
+            M = cv2.moments(c)
+            if M["m00"] == 0:
+                continue
+            cx = int(M["m10"] / M["m00"])
+            cy = int(M["m01"] / M["m00"])
+            cands.append((score, cx, cy, x, y, cw, ch))
+
+    # aynı nesneyi farklı erozyon ölçeklerinde birden fazla yakalama ->
+    # merkezleri yakın olanlardan en yüksek puanlıyı tut
+    cands.sort(key=lambda t: -t[0])
+    found = []
+    for score, cx, cy, x, y, cw, ch in cands:
+        if any(abs(cx - f.center[0]) < 14 and abs(cy - f.center[1]) < 14
+               for f in found):
+            continue
+        found.append(
+            Detection(
+                label=f"{color}-{shape}",
+                center=(cx, cy),
+                box=(x, y, x + cw, y + ch),
+                confidence=score,
+                kind="shape",
+            )
+        )
+
+    # soldan sağa tıkla
+    found.sort(key=lambda d: d.center[0])
+    result.detections = found
+    result.click_order = found
+    result.elapsed_ms = int((time.perf_counter() - started) * 1000)
+    return result
+
+
+# ---------- test tipi 3: nesne sayma ----------
+
+def _merge_boxes(boxes, radius: float = 16.0):
+    """Merkezleri birbirine yakın kutuları birleştirir (parça bütünleşmesi)."""
+    boxes = [tuple(b) for b in boxes]
+    changed = True
+    while changed:
+        changed = False
+        out = []
+        while boxes:
+            x, y, w, h = boxes.pop(0)
+            i = 0
+            while i < len(boxes):
+                bx, by, bw, bh = boxes[i]
+                if (abs((x + w / 2) - (bx + bw / 2)) < radius
+                        and abs((y + h / 2) - (by + bh / 2)) < radius):
+                    nx0, ny0 = min(x, bx), min(y, by)
+                    nx1 = ny1 = None
+                    nx1 = max(x + w, bx + bw)
+                    ny1 = max(y + h, by + bh)
+                    x, y, w, h = nx0, ny0, nx1 - nx0, ny1 - ny0
+                    boxes.pop(i)
+                    changed = True
+                else:
+                    i += 1
+            out.append((x, y, w, h))
+        boxes = out
+    return boxes
+
+
+def _object_mask(pil_img, top_frac: float, bottom_frac: float):
+    """Nesne adayları maskesi: parlak/renkli öğeler (başlık ve tuş takımı
+    bandı hariç). Gri/metal eşyalar da V eşiğiyle dahil olur."""
+    import cv2
+    import numpy as np
+
+    img = np.array(pil_img.convert("RGB"))
+    h, w = img.shape[:2]
+    hsv = cv2.cvtColor(img, cv2.COLOR_RGB2HSV)
+    V, S = hsv[..., 2], hsv[..., 1]
+
+    # renkli (S>45) ya da parlak-orta gri (110<V<205: metin hariç)
+    mask = (((V > 70) & (S > 45)) | ((V > 110) & (V < 205))).astype(np.uint8)
+    mask[: int(h * top_frac), :] = 0
+    mask[int(h * bottom_frac):, :] = 0
+    mask = cv2.morphologyEx(mask * 255, cv2.MORPH_CLOSE,
+                            np.ones((5, 5), np.uint8))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    return img, mask
+
+
+def _item_mask(pil_img) -> "np.ndarray":
+    """Eşya maskesi: koyu arka planda parlak eşyalar; camgöbeği dalga elenir."""
+    import cv2
+    import numpy as np
+
+    img = np.array(pil_img.convert("RGB"))
+    hsv = cv2.cvtColor(img, cv2.COLOR_RGB2HSV)
+    V = hsv[..., 2].astype(int)
+    R = img[..., 0].astype(int)
+    G = img[..., 1].astype(int)
+    B = img[..., 2].astype(int)
+    cyan = (G > R + 25) & (B > R + 25)
+    return ((V > 90) & ~cyan).astype(np.uint8) * 255
+
+
+def _object_patches(pil_img) -> list[tuple[int, int, int, int]]:
+    """Nesne alanında (tuş takımı hariç) nesne kutuları.
+
+    Eşyalar koyu arka planda V>90 ile ayrılır; camgöbeği dalga çizgisi renk
+    farkıyla elenir. 3x3 açma ince paraziti, 5x5 kapama eşyayı birleştirir.
+    Dalga eşyayı bölerse yakın parçalar birleştirilir.
+    """
+    import cv2
+    import numpy as np
+
+    img = np.array(pil_img.convert("RGB"))
+    h, w = img.shape[:2]
+    m = _item_mask(pil_img)
+    y0, y1 = int(h * 0.10), int(h * 0.53)
+    out = np.zeros((h, w), np.uint8)
+    out[y0:y1, :] = m[y0:y1, :]
+    out[:, :3] = 0
+    out[:, -3:] = 0
+    out = cv2.morphologyEx(out, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    out = cv2.morphologyEx(out, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    n, lab, st, _ = cv2.connectedComponentsWithStats(out, 8)
+    boxes = []
+    for i in range(1, n):
+        x, y, cw, ch, area = [int(v) for v in st[i]]
+        if area < 140 or cw < 12 or ch < 12 or cw > 80 or ch > 80:
+            continue
+        if area / float(cw * ch) < 0.25:
+            continue
+        boxes.append((x, y, cw, ch))
+    changed = True
+    while changed:
+        changed = False
+        for i in range(len(boxes)):
+            for j in range(i + 1, len(boxes)):
+                a, b = boxes[i], boxes[j]
+                gx = max(b[0] - (a[0] + a[2]), a[0] - (b[0] + b[2]), 0)
+                gy = max(b[1] - (a[1] + a[3]), a[1] - (b[1] + b[3]), 0)
+                if gx > 6 or gy > 6:
+                    continue
+                nx0, ny0 = min(a[0], b[0]), min(a[1], b[1])
+                nx1 = max(a[0] + a[2], b[0] + b[2])
+                ny1 = max(a[1] + a[3], b[1] + b[3])
+                if max(nx1 - nx0, ny1 - ny0) > 70:
+                    continue
+                boxes[i] = (nx0, ny0, nx1 - nx0, ny1 - ny0)
+                boxes.pop(j)
+                changed = True
+                break
+            if changed:
+                break
+    return boxes
+
+
+def _patch_signature(pil_img, box) -> "np.ndarray":
+    """Eşya imzası: H/V/S histogramları + ortalama S, ortalama V, doluluk.
+
+    Renk tonu + parlaklık eşyayı ayırır (ör. soluk kahve yelpaze ile parlak
+    sarı kitap aynı tonda olsa bile V farkıyla ayrılır).
+    """
+    import cv2
+    import numpy as np
+
+    x, y, w, h = box
+    img = np.array(pil_img.convert("RGB"))
+    H_, W_ = img.shape[:2]
+    x = max(0, min(W_ - 1, int(x)))
+    y = max(0, min(H_ - 1, int(y)))
+    w = max(1, min(W_ - x, int(w)))
+    h = max(1, min(H_ - y, int(h)))
+    crop = img[y:y + h, x:x + w]
+    if crop.size == 0:
+        return np.zeros(53, dtype=np.float32)
+    hsv = cv2.cvtColor(crop, cv2.COLOR_RGB2HSV)
+    V, S = hsv[..., 2].astype(int), hsv[..., 1].astype(int)
+    R = crop[..., 0].astype(int)
+    G = crop[..., 1].astype(int)
+    B = crop[..., 2].astype(int)
+    sel = ((V > 90) & ~((G > R + 25) & (B > R + 25)))
+    if sel.sum() < 10:
+        sel = V > 60
+    if sel.sum() < 10:
+        sel = np.ones(V.shape, dtype=bool)
+    sat, val, hue = S[sel], V[sel], hsv[..., 0][sel].astype(int)
+    hs, _ = np.histogram(hue[sat > 40], bins=18, range=(0, 180))
+    vs, _ = np.histogram(val, bins=16, range=(0, 256))
+    ss, _ = np.histogram(sat, bins=16, range=(0, 256))
+    parts = []
+    for p in (hs, vs, ss):
+        p = p.astype(np.float32)
+        parts.append(p / p.sum() if p.sum() > 0 else p)
+    return np.concatenate(parts + [np.array(
+        [float(sat.mean()), float(val.mean()), float(sel.mean())], dtype=np.float32)])
+
+
+def _similarity(sig_a, sig_b) -> float:
+    """İki eşya imzası arasındaki benzerlik (0-1)."""
+    import numpy as np
+
+    a = np.asarray(sig_a, dtype=np.float32)
+    b = np.asarray(sig_b, dtype=np.float32)
+    if a.shape != b.shape or a.size != 53 or not a.any() or not b.any():
+        return 0.0
+    # histogram kısımları (18+16+16=50) ortalama kesişim
+    hist_sim = float(np.minimum(a[:50], b[:50]).sum()) / 3.0
+    sat_sim = 1.0 - min(1.0, abs(float(a[50]) - float(b[50])) / 90.0)
+    val_sim = 1.0 - min(1.0, abs(float(a[51]) - float(b[51])) / 120.0)
+    fill_sim = 1.0 - min(1.0, abs(float(a[52]) - float(b[52])) / 0.5)
+    return float(0.45 * hist_sim + 0.2 * sat_sim + 0.2 * val_sim + 0.15 * fill_sim)
+
+
+def _match_threshold(sims: list[float]) -> float:
+    """Benzerlik listesinden eşik seçer.
+
+    Sıralı benzerliklerde en büyük "boşluk" (ör.0.39 ->0.09) varsa
+    oradan kesilir; belirgin boşluk yoksa mutlak/orel bir taban kullanılır.
+    """
+    if not sims:
+        return 1.0
+    order = sorted(sims, reverse=True)
+    best_gap, gap_idx = 0.0, None
+    for i in range(len(order) - 1):
+        gap = order[i] - order[i + 1]
+        if gap > best_gap:
+            best_gap, gap_idx = gap, i
+    if best_gap >= 0.12 and gap_idx is not None:
+        thr = (order[gap_idx] + order[gap_idx + 1]) / 2
+    else:
+        thr = max(0.35, 0.6 * order[0])
+    return max(0.2, thr)
+
+
+def solve_count(pil_img, ref_box: tuple[int, int, int, int],
+                engine=None) -> SolveResult:
+    """Referans kutuyla (eşya örneği) eşleşen nesneleri sayar.
+
+    ref_box: (x, y, w, h) - kullanıcı referansı seçtiğinde veya
+    otomatik bulunan başlık yanındaki örnek eşya.
+
+    engine verilirse cevabı tuş takımı tuşlarıyla girme sırası da
+    üretilir (click_order: rakam tuşları + Tamam).
+    """
+    import time
+
+    started = time.perf_counter()
+    result = SolveResult(test_type="sayma")
+    result.notes.append(f"referans kutu: {ref_box}")
+
+    ref_sig = _patch_signature(pil_img, ref_box)
+    boxes = _object_patches(pil_img)
+
+    scored = []
+    for box in boxes:
+        sig = _patch_signature(pil_img, box)
+        scored.append((box, _similarity(ref_sig, sig)))
+
+    sims = [s for _b, s in scored]
+    threshold = _match_threshold(sims)
+    result.notes.append(
+        "benzerlikler: " + ", ".join(f"{s:.2f}" for s in
+                                     sorted(sims, reverse=True))
+        + f" | eşik={threshold:.2f}"
+    )
+
+    matches, others = [], []
+    for box, sim in scored:
+        x, y, w, h = box
+        det = Detection(
+            label="nesne",
+            center=(x + w // 2, y + h // 2),
+            box=(x, y, x + w, y + h),
+            confidence=sim,
+            kind="object",
+            matched=sim >= threshold,
+        )
+        (matches if det.matched else others).append(det)
+
+    matches.sort(key=lambda d: (d.center[1], d.center[0]))
+    result.detections = matches + others
+    result.answer = len(matches)
+    result.click_order = matches
+    if not boxes:
+        result.notes.append("nesne alanı boş görünüyor; referansı kontrol edin")
+
+    # cevabı tuş takımıyla gir (varsa): rakamlar + Tamam
+    if engine is not None and matches:
+        keys = find_keypad(pil_img, engine)
+        digits = str(result.answer)
+        seq = [k for k in digits if k in keys]
+        if "tamam" in keys and seq:
+            seq.append("tamam")
+        if len(seq) == len(digits) + (1 if "tamam" in keys else 0) and seq:
+            key_dets = []
+            for k in seq:
+                cx, cy = keys[k]
+                key_dets.append(Detection(
+                    label=k, center=(cx, cy),
+                    box=(cx - 14, cy - 14, cx + 14, cy + 14),
+                    confidence=1.0, kind="key", matched=True,
+                ))
+            result.detections = key_dets + result.detections
+            result.click_order = key_dets
+            result.notes.append("tuş takımı: " + " -> ".join(seq))
+        else:
+            result.notes.append(
+                f"tuş takımı eksik: {len(seq)}/{len(digits)} rakam bulundu")
+    result.elapsed_ms = int((time.perf_counter() - started) * 1000)
+    return result
+
+
+def find_keypad(pil_img, engine) -> dict:
+    """Alt bölgedeki sayı tuşu takımı konumlarını OCR ile bulur.
+
+    Döndürür: {etiket: (x, y)} merkez koordinatları; örn. "3", "Tamam".
+    Bulunamazsa boş sözlük.
+    """
+    from PIL import Image, ImageOps
+
+    w, h = pil_img.size
+    band = pil_img.crop((0, int(h * 0.55), w, h))
+    # OCR şansını artır: büyüt + kontrast
+    band = band.resize((band.width * 3, band.height * 3),
+                       Image.Resampling.LANCZOS)
+    band = ImageOps.autocontrast(band)
+
+    result = engine(band, use_cls=False)
+
+    keys: dict[str, tuple[int, int]] = {}
+    for box, text, score in _extract(result):
+        label = text.strip()
+        if not label or score < 0.35:
+            continue
+        x1, y1, x2, y2 = box
+        cx = (x1 + x2) / 2.0 / 3.0  # banda 3x büyütme uygulandı
+        cy = (y1 + y2) / 2.0 / 3.0 + h * 0.55
+        low = label.lower()
+        if label.isdigit() or low in ("sil", "tamam", "ok", "enter",
+                                      "onay", "gönder", "gonder"):
+            target = label if label.isdigit() else low
+            if target not in keys:
+                keys[target] = (int(cx), int(cy))
+    return _complete_keypad(keys)
+
+
+def _complete_keypad(keys: dict) -> dict:
+    """3x4 tuş takımı ızgarasındaki eksik tuşları tamamlar.
+
+    OCR bazı rakamları/atlamaları (ör. '4', 'Tamam') kaçırabilir; en az 6
+    rakam bulunduysa sütun/satır merkezlerinden eksik hücreler doldurulur.
+    """
+    digs = {k: v for k, v in keys.items() if len(k) == 1 and k.isdigit()}
+    if len(digs) < 6:
+        return keys
+
+    def cluster(vals, gap: float):
+        vals = sorted(vals)
+        groups = [[vals[0]]]
+        for v in vals[1:]:
+            if v - groups[-1][-1] > gap:
+                groups.append([v])
+            else:
+                groups[-1].append(v)
+        return [sum(g) / len(g) for g in groups]
+
+    cols = cluster([v[0] for v in digs.values()], 30)
+    rows = cluster([v[1] for v in digs.values()], 30)
+    if len(cols) != 3 or not (3 <= len(rows) <= 4):
+        return keys
+    if len(rows) == 3:
+        # '0' satırı da OCR'da kaçtıysa son satırı tahmin et
+        rows = rows + [rows[-1] + (rows[-1] - rows[-2])]
+
+    layout = (("1", "2", "3"), ("4", "5", "6"), ("7", "8", "9"),
+              ("sil", "0", "tamam"))
+    out = dict(keys)
+    for r in range(4):
+        for c in range(3):
+            label = layout[r][c]
+            if label not in out:
+                out[label] = (int(cols[c]), int(rows[r]))
+    return out
+
+
+def find_reference_automatically(pil_img) -> tuple[int, int, int, int] | None:
+    """Başlık şeridindeki renkli eşya örneğini bulur (varsa).
+
+    Metin (parlak) bileşenleri ve uzun dalgalı çizgiler elenir; referans
+    genelde soru metninin sağında, üst şeritte durur.
+    """
+    import cv2
+    import numpy as np
+
+    img = np.array(pil_img.convert("RGB"))
+    h, w = img.shape[:2]
+    hsv = cv2.cvtColor(img, cv2.COLOR_RGB2HSV)
+    V = hsv[..., 2]
+
+    _, mask = _object_mask(pil_img, top_frac=0.0, bottom_frac=0.13)
+
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL,
+                                   cv2.CHAIN_APPROX_SIMPLE)
+    boxes = []
+    for c in contours:
+        area = cv2.contourArea(c)
+        if not (60 <= area <= 3000):
+            continue
+        x, y, cw, ch = cv2.boundingRect(c)
+        if cw > 90 or ch > 60 or min(cw, ch) < 10:
+            continue
+        if cw * ch == 0 or area / (cw * ch) < 0.35:
+            continue
+        if max(cw, ch) / min(cw, ch) > 2.2:
+            continue  # dalgalı çizgi parçası
+        # metin: kutunun önemli kısmı çok parlak
+        bright = float((V[y:y + ch, x:x + cw] >= 205).mean())
+        if bright >= 0.25:
+            continue
+        boxes.append((x, y, cw, ch))
+    if not boxes:
+        return None
+
+    merged = _merge_boxes(boxes, radius=18.0)
+    # önce sağ yarıdakiler, sonra büyük olan
+    merged.sort(key=lambda b: (b[0] + b[2] / 2 > w * 0.45, b[2] * b[3]),
+                reverse=True)
+    x, y, cw, ch = merged[0]
+    pad = 2
+    return (max(0, x - pad), max(0, y - pad), cw + 2 * pad, ch + 2 * pad)
+
+
+# ---------- yeni test tipleri (alerts kümesi) ----------
+
+from .config import load_qa_config
+
+# döndürme butonunun her basışta çevirdiği açı (QA config: rotate_step_deg)
+ROTATE_STEP_DEG = float(getattr(load_qa_config(), "rotate_step_deg", 15.0))
+
+
+def _odd_mask(pil_img):
+    """'Farklı olan eşya' için tema-bağımsız nesne maskesi.
+
+    Koyu temada eşyalar arka planla aynı parlaklıkta olabilir; bu yüzden
+    maske parlak piksellerden (V>74) kurulur ve açık yeşil dalga çizgisi
+    (G baskın) elenir. Küçük konfeti noktaları morfolojik açma ile gider.
+    """
+    import cv2
+    import numpy as np
+
+    img = np.array(pil_img.convert("RGB"))
+    hsv = cv2.cvtColor(img, cv2.COLOR_RGB2HSV)
+    V = hsv[..., 2].astype(int)
+    mask = (V > 66)
+    return img, mask.astype(np.uint8) * 255, hsv
+
+
+def _odd_objects(pil_img, top_frac: float = 0.10,
+                 bottom_frac: float = 0.90) -> list[tuple[int, int, int, int]]:
+    """'Farklı olan eşya' için nesne kutuları (başlık ve tuş takımı hariç).
+
+    İnce dalga çizgileri 5x5 morfolojik açma ile silinir; eşyalar kalın
+    gövdelidir ve hayatta kalır. Böylece dalga renginden bağımsız çalışır.
+    """
+    import cv2
+    import numpy as np
+
+    img, mask, hsv = _odd_mask(pil_img)
+    h, w = mask.shape[:2]
+    m = mask.copy()
+    m[: int(h * top_frac), :] = 0
+    m[int(h * bottom_frac):, :] = 0
+    m[:, :3] = 0
+    m[:, -3:] = 0
+    m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(m, 8)
+    boxes = []
+    for i in range(1, n):
+        x, y, cw, ch, area = [int(v) for v in stats[i]]
+        if area < 120 or cw < 12 or ch < 12:
+            continue
+        if cw > 100 or ch > 110:
+            continue
+        if cw / float(ch) > 3.5 or ch / float(cw) > 3.5:
+            continue
+        if area / float(cw * ch) < 0.20:
+            continue
+        boxes.append((x, y, cw, ch))
+    return boxes
+
+
+def _odd_color_feature(pil_img, box) -> "np.ndarray":
+    """Nesne için renk/parlaklık imzası (H, S, V histogramı)."""
+    import cv2
+    import numpy as np
+
+    x, y, w, h = box
+    img, _mask, hsv = _odd_mask(pil_img)
+    x = max(0, min(img.shape[1] - 1, int(x)))
+    y = max(0, min(img.shape[0] - 1, int(y)))
+    w = max(1, min(img.shape[1] - x, int(w)))
+    h = max(1, min(img.shape[0] - y, int(h)))
+    crop = hsv[y:y + h, x:x + w]
+    hist = cv2.calcHist([crop], [0, 1, 2], None, [8, 8, 8],
+                        [0, 180, 0, 256, 0, 256]).flatten().astype(np.float32)
+    s = float(hist.sum())
+    return hist / s if s > 0 else hist
+
+
+def _canon_masks(pil_img, box, size: int = 56):
+    """Nesne maskesini PCA çerçevesine hizalar (ölçek + döndürme duyarsız).
+
+    Benzerlik dönüşümüne duyarsız 4 varyant (ayna x, ayna y, 180°) döner.
+    """
+    import cv2
+    import numpy as np
+
+    x, y, w, h = box
+    img, mask, hsv = _odd_mask(pil_img)
+    crop = mask[y:y + h, x:x + w]
+    crop = cv2.morphologyEx(crop, cv2.MORPH_OPEN,
+                            cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
+    crop = cv2.morphologyEx(crop, cv2.MORPH_CLOSE,
+                            cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(crop, 8)
+    if n < 2:
+        return [np.zeros((size, size), np.float32)] * 4
+    # kutudaki en büyük bileşen
+    big = max(range(1, n), key=lambda i: stats[i][4])
+    ys, xs = np.nonzero(labels == big)
+    pts = np.vstack([xs, ys]).astype(np.float64)
+    c = pts.mean(axis=1)
+    q = pts - c[:, None]
+    ev, evec = np.linalg.eigh(np.cov(q))
+    major, minor = evec[:, 1], evec[:, 0]
+    s = np.sqrt(max(ev[1], 1e-9))
+    C, H = 56, 40
+    out = []
+    for fx in (1, -1):
+        for fy in (1, -1):
+            u = (q.T @ major) * fx
+            v = (q.T @ minor) * fy
+            scale = 12.0 / s
+            ux = u * scale + C / 2.0
+            vy = v * scale + H / 2.0
+            canvas = np.zeros((H, C), np.float32)
+            inside = (ux >= 0) & (ux < C - 1) & (vy >= 0) & (vy < H - 1)
+            canvas[vy[inside].astype(int), ux[inside].astype(int)] = 1.0
+            canvas = cv2.GaussianBlur(canvas, (0, 0), 1.0)
+            out.append(canvas)
+    return out
+
+
+def solve_odd(pil_img) -> SolveResult:
+    """'Farklı olan eşyaya tıkla': benzerlik-duyarsız maske eşleşmesi.
+
+    Her nesne için en iyi eşiyle ortalama IoU hesaplanır; aykırı nesne
+    kendisine benzeyen bulunmayan (skoru en düşük) nesnedir.
+    """
+    import time
+
+    import numpy as np
+
+    started = time.perf_counter()
+    result = SolveResult(test_type="farkli")
+    boxes = _odd_objects(pil_img)
+    if len(boxes) < 3:
+        result.notes.append(f"nesne sayısı yetersiz: {len(boxes)}")
+        result.elapsed_ms = int((time.perf_counter() - started) * 1000)
+        return result
+
+    variants = [_canon_masks(pil_img, b) for b in boxes]
+    colors = [_odd_color_feature(pil_img, b) for b in boxes]
+    n = len(boxes)
+    score = []
+    for a in range(n):
+        sims = []
+        for b in range(n):
+            if a == b:
+                continue
+            best = 0.0
+            for va in variants[a]:
+                for vb in variants[b]:
+                    inter = float(np.minimum(va, vb).sum())
+                    union = float(np.maximum(va, vb).sum())
+                    if union > 0:
+                        best = max(best, inter / union)
+            # renk/parlaklık benzerliği: olağan dışı renkli eşya (ör. parlak
+            # halka) şekli benzese bile bu terimle aykırı çıkar
+            col = float(np.minimum(colors[a], colors[b]).sum())
+            sims.append(0.55 * best + 0.45 * col)
+        score.append(float(np.mean(sims)) if sims else 1.0)
+
+    order = sorted(range(n), key=lambda i: score[i])
+    odd = order[0]
+    margin = score[order[1]] - score[odd] if n > 1 else 0.0
+    dets = []
+    for i, b in enumerate(boxes):
+        x, y, w, h = b
+        dets.append(Detection(
+            label="farkli" if i == odd else f"benzer{i}",
+            center=(x + w // 2, y + h // 2),
+            box=(x, y, x + w, y + h),
+            confidence=1.0 - score[i] if i == odd else score[i],
+            kind="object",
+            matched=(i == odd),
+        ))
+    result.detections = dets
+    result.click_order = [dets[odd]]
+    result.answer = odd
+    result.notes.append(
+        "aykırılık skorları: " + ", ".join(
+            f"[{i}]={score[i]:.3f}" for i in range(n))
+        + f" | seçilen=[{odd}] ({boxes[odd]}) marj={margin:.3f}")
+    result.elapsed_ms = int((time.perf_counter() - started) * 1000)
+    return result
+
+
+def _drag_boxes(pil_img):
+    """'Parçayı boşluğa kaydır': krem çerçeveli kutu adayları.
+
+    Döndürür: [(x, y, w, h, iç_parlaklık), ...]
+    """
+    import cv2
+    import numpy as np
+
+    img = np.array(pil_img.convert("RGB")).astype(np.int16)
+    h, w = img.shape[:2]
+    R, G, B = img[..., 0], img[..., 1], img[..., 2]
+    cream = ((R > 165) & (G > 155) & (B > 100) & (B < 235)
+             & (np.abs(R - G) < 30) & (R - B > 25)).astype(np.uint8) * 255
+    cream[: int(h * 0.14), :] = 0
+    cream[int(h * 0.72):, :] = 0
+    cream = cv2.morphologyEx(cream, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(cream, 8)
+    boxes = []
+    for i in range(1, n):
+        x, y, cw, ch, area = stats[i]
+        if cw < 30 or ch < 25 or area < 50:
+            continue
+        inner = img[y + ch // 4:y + 3 * ch // 4,
+                    x + cw // 4:x + 3 * cw // 4]
+        boxes.append((int(x), int(y), int(cw), int(ch), float(inner.mean())))
+    return boxes
+
+
+def solve_drag(pil_img) -> SolveResult:
+    """'Parçayı boşluğa kaydır': parlak (dolu) kutudan koyu (boş) kutuya sürükle."""
+    import time
+
+    started = time.perf_counter()
+    result = SolveResult(test_type="kaydir")
+    boxes = _drag_boxes(pil_img)
+    if len(boxes) < 2:
+        result.notes.append(f"kutu bulunamadı: {len(boxes)}")
+        result.elapsed_ms = int((time.perf_counter() - started) * 1000)
+        return result
+    # parça = içi parlak olan kutu, boşluk = içi koyu olan kutu
+    boxes.sort(key=lambda b: b[4], reverse=True)
+    src, dst = boxes[0], boxes[-1]
+    for b in boxes:
+        x, y, w, h, lum = b
+        result.detections.append(Detection(
+            label=("parca" if b is src else "bosluk" if b is dst else "kutu"),
+            center=(x + w // 2, y + h // 2),
+            box=(x, y, x + w, y + h),
+            confidence=min(1.0, lum / 255.0),
+            kind="object",
+        ))
+    sx, sy = src[0] + src[2] // 2, src[1] + src[3] // 2
+    dx, dy = dst[0] + dst[2] // 2, dst[1] + dst[3] // 2
+    result.drag_from = (sx, sy)
+    result.drag_to = (dx, dy)
+    result.notes.append(
+        f"parça=({sx},{sy}) iç={src[4]:.0f} -> boşluk=({dx},{dy}) iç={dst[4]:.0f}")
+    result.elapsed_ms = int((time.perf_counter() - started) * 1000)
+    return result
+
+
+def _arrow_angle(pil_img) -> float | None:
+    """Döndürülecek okun yön açısı (derece; yukarı = 90, saat yönü tersi +)."""
+    import cv2
+    import numpy as np
+
+    img = np.array(pil_img.convert("RGB"))
+    h, w = img.shape[:2]
+    hsv = cv2.cvtColor(img, cv2.COLOR_RGB2HSV)
+    S, V = hsv[..., 1].astype(int), hsv[..., 2].astype(int)
+    m = ((S > 110) & (V > 150)).astype(np.uint8)
+    m[: int(h * 0.16), :] = 0
+    m[int(h * 0.76):, :] = 0
+    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(m, 8)
+    if n < 2:
+        return None
+    big = max(range(1, n), key=lambda i: stats[i][4])
+    ys, xs = np.nonzero(labels == big)
+    cx, cy = xs.mean(), ys.mean()
+    pts = np.vstack([xs - cx, ys - cy]).astype(float)
+    ev, evec = np.linalg.eigh(np.cov(pts))
+    v = evec[:, np.argmax(ev)]
+    proj = pts.T @ v
+    perp = pts.T @ np.array([-v[1], v[0]])
+    lo, hi = proj.min(), proj.max()
+    edges = np.linspace(lo, hi, 11)
+    widths = []
+    for i in range(10):
+        sel = (proj >= edges[i]) & (proj < edges[i + 1])
+        widths.append(float(perp[sel].std()) if sel.sum() > 3 else 0.0)
+    # ok başı (geniş taraf) uca bakar: genişlik büyük olan tarafın tersi uçtur
+    if sum(widths[:5]) > sum(widths[5:]):
+        d = -v
+    else:
+        d = v
+    return float(np.degrees(np.arctan2(-d[1], d[0])) % 360.0)
+
+
+def _rotate_buttons(pil_img):
+    """Alt bardaki döndürme butonları (sol=CCW, orta=CW) ve Tamam konumu.
+
+    Alt bantta parlak ikon/yazı bileşenleri bulunur (buton çerçeve çizgileri
+    ince uzun olduğundan elenir), x'e göre 3 kümeye ayrılır:
+    sol ikon = CCW, orta ikon = CW, sağdaki "Tamam" yazısı = Tamam.
+    """
+    import cv2
+    import numpy as np
+
+    img = np.array(pil_img.convert("RGB")).astype(int)
+    h, w = img.shape[:2]
+    y0 = int(h * 0.84)
+    band = img[y0:, :]
+    bright = (band.min(axis=2) > 140).astype(np.uint8)
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(bright, 8)
+    comps = []
+    for i in range(1, n):
+        x, y, cw, ch, area = [int(v) for v in stats[i]]
+        if area < 20 or cw > 90 or ch > 40:
+            continue
+        if ch < 6 or cw < 3:  # ince çerçeve çizgileri
+            continue
+        comps.append((x, y, cw, ch, i))
+    if len(comps) < 3:
+        return None
+    comps.sort(key=lambda c: c[0])
+    groups = []
+    for c in comps:
+        cx = c[0] + c[2] / 2.0
+        if groups and cx - groups[-1]["x1"] <= 22:
+            g = groups[-1]
+            g["x1"] = max(g["x1"], c[0] + c[2])
+            g["ids"].append(c[4])
+        else:
+            groups.append({"x0": c[0], "x1": c[0] + c[2], "ids": [c[4]]})
+    if len(groups) < 3:
+        return None
+    if len(groups) > 3:
+        # "Tamam" harfleri ayrı kümelenmiş olabilir: son kümeleri birleştir
+        while len(groups) > 3:
+            last = groups.pop()
+            groups[-1]["x1"] = max(groups[-1]["x1"], last["x1"])
+            groups[-1]["ids"].extend(last["ids"])
+
+    def center(g):
+        sel = np.isin(labels, g["ids"])
+        ys, xs = np.nonzero(sel)
+        return int(round(xs.mean())), int(round(y0 + ys.mean()))
+    return {
+        "ccw": center(groups[0]),
+        "cw": center(groups[1]),
+        "tamam": center(groups[2]),
+    }
+
+
+def solve_rotate(pil_img) -> SolveResult:
+    """'Oku yukarı çevir': ok açısını ölç, gereken dönüş adedini ve butonu seç."""
+    import time
+
+    started = time.perf_counter()
+    result = SolveResult(test_type="cevir")
+    angle = _arrow_angle(pil_img)
+    if angle is None:
+        result.notes.append("ok bulunamadı")
+        result.elapsed_ms = int((time.perf_counter() - started) * 1000)
+        return result
+    buttons = _rotate_buttons(pil_img)
+    if buttons is None:
+        result.notes.append("döndürme butonları bulunamadı")
+        result.elapsed_ms = int((time.perf_counter() - started) * 1000)
+        return result
+
+    # yukarı = 90°. Açı yukarıdan saat yönü tersi ölçüldüğü için saat
+    # yönünde döndürmek açıyı azaltır: cw = (açı - 90) mod 360.
+    cw_deg = (angle - 90.0) % 360.0
+    if cw_deg <= 180.0:
+        direction, need_deg = "cw", cw_deg
+    else:
+        direction, need_deg = "ccw", 360.0 - cw_deg
+    steps = max(1, int(round(need_deg / ROTATE_STEP_DEG)))
+    btn = buttons[direction]
+
+    seq = []
+    for _ in range(steps):
+        seq.append(Detection(
+            label=("sag-cevir" if direction == "cw" else "sol-cevir"),
+            center=btn, box=(btn[0] - 12, btn[1] - 12, btn[0] + 12, btn[1] + 12),
+            confidence=1.0, kind="key", matched=True))
+    tx, ty = buttons["tamam"]
+    seq.append(Detection(
+        label="tamam", center=(tx, ty),
+        box=(tx - 22, ty - 10, tx + 22, ty + 10),
+        confidence=1.0, kind="key", matched=True))
+    result.click_order = seq
+    result.detections = list(seq)
+    result.answer = steps
+    alt = max(1, int(round(need_deg / 30.0)))
+    result.notes.append(
+        f"ok açısı={angle:.1f}° (hedef 90°) -> {'saat yönü ↻' if direction == 'cw' else 'saat yönü tersi ↺'} "
+        f"{need_deg:.0f}°; adım={ROTATE_STEP_DEG:.0f}° varsayımıyla {steps} basış "
+        f"(adım 30° ise {alt} basış); buton=({btn[0]},{btn[1]}), tamam=({tx},{ty})")
+    result.elapsed_ms = int((time.perf_counter() - started) * 1000)
+    return result
+
+
+def _read_digit_sequence(pil_img, engine) -> str:
+    """Görselin üst-orta bandındaki rakam dizisini OCR ile okur."""
+    from PIL import Image, ImageOps
+
+    w, h = pil_img.size
+    band = pil_img.crop((0, int(h * 0.16), w, int(h * 0.50)))
+    band = band.resize((band.width * 4, band.height * 4),
+                       Image.Resampling.LANCZOS)
+    band = ImageOps.autocontrast(band)
+    res = engine(band, use_cls=False)
+
+    cands: list[tuple[int, int, int, str]] = []
+    for box, text, score in _extract(res):
+        if score < 0.3:
+            continue
+        t = "".join(ch for ch in text.strip() if ch.isdigit())
+        if not t:
+            continue
+        x0, y0, x1, y1 = [int(round(v / 4.0)) for v in box]
+        cands.append((x0, x1, y0, t))
+
+    # aynı yerdeki çakışan okumalarda en uzun metni tut (uzun olan tam
+    # dizidir; kısa olan çizgiyle kesilen parça olabilir)
+    cands.sort(key=lambda c: (-len(c[3]), c[0]))
+    kept: list[tuple[int, int, int, str]] = []
+    for c in cands:
+        dup = False
+        for k in kept:
+            ov = min(c[1], k[1]) - max(c[0], k[0])
+            if ov > 0.5 * min(c[1] - c[0], k[1] - k[0]) and abs(c[2] - k[2]) < 30:
+                dup = True
+                break
+        if not dup:
+            kept.append(c)
+    kept.sort(key=lambda c: c[0])
+    return "".join(c[3] for c in kept)
+
+
+def _glyphs_by_color(pil_img) -> list[tuple[tuple[int, int, int, int], "np.ndarray", float]]:
+    """Renk kümeli glif bulucu (rakam_yaz: dalga çizgileri gliflerin üstünden geçer).
+
+    Ayristirma:
+      1) Doygun parlak maskeyi 5x5 açma ile temizle: ince dalga çizgileri
+         silinir, glif çekirdekleri (kalın bölgeler) kalir.
+      2) Ayni renk tonundaki (hue) yakin çekirdek parçalarini tek glifte
+         birleştir (dalga bir glifi ortadan böldüyse).
+      3) Her glifin rengine göre bölgesel maskeyi yeniden kur, en büyük
+         bileşeni saf glif olarak al.
+    """
+    import cv2
+    import numpy as np
+
+    img = np.array(pil_img.convert("RGB"))
+    h, w = img.shape[:2]
+    hsv = cv2.cvtColor(img, cv2.COLOR_RGB2HSV)
+    S, V = hsv[..., 1].astype(int), hsv[..., 2].astype(int)
+    band = np.zeros((h, w), bool)
+    band[int(h * 0.17):int(h * 0.62), :] = True
+    mask = (((S > 60) & (V > 60)) & band).astype(np.uint8) * 255
+    opened = cv2.morphologyEx(mask, cv2.MORPH_OPEN,
+                              cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
+    n, labels, stats, _c = cv2.connectedComponentsWithStats(opened, 8)
+    comps = []
+    for i in range(1, n):
+        x, y, cw, ch, area = [int(v) for v in stats[i]]
+        if area < 40 or cw > 70 or ch > 70 or min(cw, ch) < 5:
+            continue
+        if max(cw, ch) / max(1, min(cw, ch)) > 3.2:
+            continue
+        rows, cols = np.where(labels == i)
+        hue = float(np.median(hsv[rows, cols, 0]))
+        comps.append({"x": x, "y": y, "w": cw, "h": ch, "area": area, "hue": hue})
+
+    changed = True
+    while changed:
+        changed = False
+        for i in range(len(comps)):
+            for j in range(i + 1, len(comps)):
+                a, b = comps[i], comps[j]
+                dh = abs(a["hue"] - b["hue"])
+                dh = min(dh, 180 - dh)
+                if dh > 14:
+                    continue
+                gx = max(b["x"] - (a["x"] + a["w"]), a["x"] - (b["x"] + b["w"]), 0)
+                gy = max(b["y"] - (a["y"] + a["h"]), a["y"] - (b["y"] + b["h"]), 0)
+                if gx > 4 or gy > 4:
+                    continue
+                x0 = min(a["x"], b["x"])
+                y0 = min(a["y"], b["y"])
+                x1 = max(a["x"] + a["w"], b["x"] + b["w"])
+                y1 = max(a["y"] + a["h"], b["y"] + b["h"])
+                if max(x1 - x0, y1 - y0) > 65:
+                    continue
+                area = a["area"] + b["area"]
+                comps[i] = {"x": x0, "y": y0, "w": x1 - x0, "h": y1 - y0,
+                            "area": area,
+                            "hue": (a["hue"] * a["area"] + b["hue"] * b["area"]) / area}
+                comps.pop(j)
+                changed = True
+                break
+            if changed:
+                break
+
+    out = []
+    for g in comps:
+        if g["w"] < 12 or g["h"] < 12 or g["area"] < 80:
+            continue  # dalga/yıldız parçaları
+        x, y, cw, ch = g["x"], g["y"], g["w"], g["h"]
+        pad = 3
+        xa, ya = max(0, x - pad), max(0, y - pad)
+        xb, yb = min(w, x + cw + pad), min(h, y + ch + pad)
+        roi = hsv[ya:yb, xa:xb]
+        hue = roi[..., 0].astype(int)
+        dh = np.minimum(np.abs(hue - g["hue"]), 180 - np.abs(hue - g["hue"]))
+        gm = ((dh <= 16) & (roi[..., 1] > 60) & (roi[..., 2] > 60)).astype(np.uint8) * 255
+        nn, ll, ss, _ = cv2.connectedComponentsWithStats(gm, 8)
+        if nn <= 1:
+            continue
+        k = 1 + int(np.argmax(ss[1:, 4]))
+        sub = (ll == k).astype(np.uint8) * 255
+        ys, xs = np.where(sub > 0)
+        if len(xs) < 60:
+            continue
+        bx, by = int(xs.min()), int(ys.min())
+        bw, bh = int(xs.max()) - bx + 1, int(ys.max()) - by + 1
+        if bw < 12 or bh < 12:
+            continue
+        out.append(((xa + bx, ya + by, bw, bh), sub[by:by + bh, bx:bx + bw], g["hue"]))
+    out.sort(key=lambda t: t[0][0])
+    return out
+
+
+_DIGIT_FROM_LETTER = {"S": "5", "B": "8", "Z": "2", "G": "6", "O": "0",
+                      "I": "1", "L": "1", "A": "4", "T": "7", "J": "3"}
+
+
+def _digits_via_glyphs(pil_img, engine) -> str:
+    """OCR rakam okuyamazsa (dalgalı/renkli tema) glif tabanlı rakam dizisi okur."""
+    out = []
+    for box, glyph, _hue in _glyphs_by_color(pil_img):
+        label, kind, _conf = _classify_glyph(pil_img, box, glyph, engine)
+        if kind == "number" and label.isdigit() and len(label) == 1:
+            out.append((box[0] + box[2] / 2.0, label))
+    out.sort(key=lambda t: t[0])
+    return "".join(t[1] for t in out)
+
+
+def solve_digits_write(pil_img, engine) -> SolveResult:
+    """'Resimdeki rakamları yaz': görseldeki rakamı oku, tuş takımıyla yaz."""
+    import time
+
+    started = time.perf_counter()
+    result = SolveResult(test_type="rakam_yaz")
+    digits = _read_digit_sequence(pil_img, engine)
+    if not digits:
+        # OCR renkli/dalgalı temada boş dönebilir: glif tabanlı yedek
+        digits = _digits_via_glyphs(pil_img, engine)
+        result.notes.append(f"glif yedeği: okunan rakamlar {digits!r}")
+    result.notes.append(f"okunan rakamlar: {digits!r}")
+    if not digits:
+        result.elapsed_ms = int((time.perf_counter() - started) * 1000)
+        return result
+    result.answer = int(digits)
+    keys = find_keypad(pil_img, engine)
+    seq = [k for k in digits if k in keys]
+    if "tamam" in keys and len(seq) == len(digits):
+        seq.append("tamam")
+    if len(seq) == len(digits) + (1 if "tamam" in keys else 0):
+        dets = []
+        for k in seq:
+            cx, cy = keys[k]
+            dets.append(Detection(
+                label=k, center=(cx, cy),
+                box=(cx - 14, cy - 14, cx + 14, cy + 14),
+                confidence=1.0, kind="key", matched=True))
+        result.click_order = dets
+        result.detections = dets
+        result.notes.append("tuş takımı: " + " -> ".join(seq))
+    else:
+        result.notes.append(
+            f"tuş takımı eksik: {len(seq)}/{len(digits)} bulundu, "
+            f"mevcut={sorted(keys)}")
+    result.elapsed_ms = int((time.perf_counter() - started) * 1000)
+    return result
+
+
+# geriye uyumlu ad (DarkLu'nun eski API'si bu adı kullanıyordu)
+solve_rakam_yaz = solve_digits_write
+
+
+def detect_undo_state(pil_img, engine):
+    """'Yanlış cevap, yeni soru.' / 'Geri al' durumunu algılar.
+
+    Döndürür: (durum_var: bool, geri_al_merkez: (x, y) | None) — kutu
+    koordinatları pil_img kırpımına göredir.
+    """
+    import cv2
+    import numpy as np
+
+    w, h = pil_img.size
+    y0, y1 = int(h * 0.72), h
+    crop = np.array(pil_img.convert("RGB"))[y0:y1, :]
+    if crop.size == 0:
+        return False, None
+    gray = cv2.cvtColor(crop, cv2.COLOR_RGB2GRAY)
+    up = cv2.resize(gray, None, fx=3.0, fy=3.0, interpolation=cv2.INTER_CUBIC)
+    try:
+        res = engine(up, use_cls=False)
+    except Exception:
+        return False, None
+    found = False
+    undo_center = None
+    for box, text, score in _extract(res):
+        if score < 0.45:
+            continue
+        t = fold(text)
+        if "geri al" in t or "yanlis cevap" in t:
+            found = True
+        if "geri al" in t:
+            x1, yy1, x2, yy2 = box[0] / 3.0, box[1] / 3.0, box[2] / 3.0, box[3] / 3.0
+            undo_center = (int((x1 + x2) / 2), int(y0 + (yy1 + yy2) / 2))
+    return found, undo_center
+
+
+def _is_blank(pil_img) -> bool:
+    """Soru penceresi boş mu (içerik alanında parlak/renkli öğe yok)?"""
+    import cv2
+    import numpy as np
+
+    img = np.array(pil_img.convert("RGB"))
+    h, w = img.shape[:2]
+    band = img[int(h * 0.15):int(h * 0.80), :]
+    if band.size == 0:
+        return True
+    hsv = cv2.cvtColor(band, cv2.COLOR_RGB2HSV)
+    V, S = hsv[..., 2], hsv[..., 1]
+    bright = float(((V > 110) & (S > 40)).mean())
+    return bright < 0.004
+
+
+# ---------- tek çağrıda çözüm ----------
+
+def solve_auto(pil_img, engine) -> SolveResult:
+    """Başlığı okur, test tipini sınıflandırır ve doğru çözümleyiciyi çalıştırır."""
+    instruction = extract_title(pil_img, engine)
+    kind = classify_test_type(instruction)
+
+    if kind == "sayi":
+        result = solve_numbers(pil_img, engine)
+    elif kind == "sekil":
+        result = solve_shape(pil_img, instruction)
+    elif kind == "sayma":
+        ref = find_reference_automatically(pil_img)
+        if ref is None:
+            result = SolveResult(test_type="sayma", instruction=instruction)
+            result.notes.append("referans eşya bulunamadı")
+        else:
+            result = solve_count(pil_img, ref, engine)
+            result.extra_ref = ref  # type: ignore[attr-defined]
+    elif kind == "farkli":
+        result = solve_odd(pil_img)
+    elif kind == "kaydir":
+        result = solve_drag(pil_img)
+    elif kind == "cevir":
+        result = solve_rotate(pil_img)
+    elif kind == "rakam_yaz":
+        result = solve_digits_write(pil_img, engine)
+    elif kind == "islem":
+        # aritmetik ifade çözümü math_expr.solve_math_expression ile (tam kare üzerinde) yapılır
+        result = SolveResult(test_type="islem", instruction=instruction)
+        result.notes.append("aritmetik ifade: math_expr.solve_math_expression kullanılır")
+        return result
+    elif kind == "test_degil":
+        result = SolveResult(test_type="test_degil", instruction=instruction)
+        result.notes.append("bot kontrol testi değil (mağaza/çevrimdışı ekran)")
+        return result
+    else:
+        if _is_blank(pil_img):
+            result = SolveResult(test_type="soru_yok", instruction=instruction)
+            result.notes.append("pencere boş: soru yüklenmemiş")
+            return result
+        # Bazı temalarda başlık düşük kontrastlı (pembe) olur ve OCR
+        # bozulur ("Resimdeki rakamları yaz" -> "Re ei rea"). Yapısal
+        # ipucu: içerikte rakam dizisi + sayı tuş takımı varsa bu tiptir.
+        keys = find_keypad(pil_img, engine)
+        ndig = sum(1 for k in keys if len(k) == 1 and k.isdigit())
+        if ndig >= 6 and _read_digit_sequence(pil_img, engine):
+            result = solve_digits_write(pil_img, engine)
+            result.notes.append("başlık OCR'ı bozuk; rakam dizisi + tuş takımıyla tanındı")
+            result.instruction = instruction
+            return result
+        result = SolveResult(test_type="bilinmiyor", instruction=instruction)
+        result.notes.append("test tipi belirlenemedi")
+
+    result.instruction = instruction
+    if not result.test_type or result.test_type == "bilinmiyor":
+        result.test_type = kind
+    return result
+
+
