@@ -83,30 +83,50 @@ def fold(text: str) -> str:
 
 
 def extract_title(pil_img, engine) -> str:
-    """Görselin üst bandındaki talimat metnini bellek içi OCR ile okur."""
+    """Görselin üst bandındaki talimat metnini bellek içi OCR ile okur.
+
+    Küçük/düşük kontrastlı başlıklarda OCR bozulabildiği için iki ön
+    işleme varyantı denenir (gri + otomatik kontrast); ilk anlamlı sonuç
+    bilinen bir test tipine sınıflanıyorsa hemen döner.
+    """
     from PIL import Image
 
     from PIL import ImageOps
 
     w, h = pil_img.size
     band = pil_img.crop((0, 0, w, max(20, int(h * 0.16))))
-    band = ImageOps.grayscale(band).convert("RGB")
-    # küçük metni büyüt, OCR şansını artır (gri tonlama süslü renkli
-    # başlıkta RapidOCR'ın boş dönmesini engeller)
-    band = band.resize(
-        (band.width * 4, band.height * 4), Image.Resampling.BICUBIC
-    )
-    if hasattr(engine, "read_title"):
-        title = str(engine.read_title(band)).strip()
-        if title:
+    gray = ImageOps.grayscale(band)
+
+    def _read(variant) -> str:
+        rgb = variant.convert("RGB")
+        rgb = rgb.resize(
+            (rgb.width * 4, rgb.height * 4), Image.Resampling.BICUBIC
+        )
+        if hasattr(engine, "read_title"):
+            title = str(engine.read_title(rgb)).strip()
+            if title:
+                return title
+        result = engine(rgb, use_cls=False)
+        texts = [
+            text
+            for _box, text, score in _extract(result)
+            if score >= 0.4 and text.strip()
+        ]
+        return " ".join(texts).strip()
+
+    best = ""
+    for variant in (gray, ImageOps.autocontrast(gray)):
+        try:
+            title = _read(variant)
+        except Exception:
+            title = ""
+        if not title:
+            continue
+        if not best:
+            best = title
+        if classify_test_type(title) != "bilinmiyor":
             return title
-    result = engine(band, use_cls=False)
-    texts = [
-        text
-        for _box, text, score in _extract(result)
-        if score >= 0.4 and text.strip()
-    ]
-    return " ".join(texts).strip()
+    return best
 
 
 def classify_test_type(instruction: str) -> str:
@@ -135,7 +155,8 @@ def classify_test_type(instruction: str) -> str:
         return "sayi"
     if any(k in t for k in ("kac tane", "kac adet", "kactane", "tane")):
         return "sayma"
-    if any(k in t for k in ("ucgen", "kare", "daire", "cember")):
+    if any(k in t for k in ("ucgen", "kare", "daire", "cember", "yildiz",
+                            "besgen", "altigen", "dikdortgen")):
         return "sekil"
     return "bilinmiyor"
 
@@ -627,6 +648,10 @@ _COLOR_WORDS = {
 _SHAPE_WORDS = {
     "ucgen": "triangle", "üçgen": "triangle",
     "kare": "square", "daire": "circle", "cember": "circle",
+    "yildiz": "star", "yıldız": "star",
+    "besgen": "pentagon", "beşgen": "pentagon",
+    "altigen": "hexagon", "altıgen": "hexagon",
+    "dikdortgen": "rectangle", "dikdörtgen": "rectangle",
 }
 
 
@@ -674,20 +699,85 @@ def _shape_fill_score(contour, shape: str, img_shape=None) -> float:
                 # alan / çevreleyen dikdörtgen alanı ~0.5 üçgen için
                 return min(1.0, area / max(1.0, 0.45 * cw * ch))
         return 0.0
-    if shape == "square":
-        peri = cv2.arcLength(contour, True)
-        approx = cv2.approxPolyDP(contour, 0.03 * peri, True)
-        if len(approx) != 4:
+    peri = cv2.arcLength(contour, True)
+    if shape in ("square", "rectangle"):
+        # minAreaRect dönmeye duyarlı değildir: gerçek kenar oranı ve doluluk
+        try:
+            (_rcx, _rcy), (rw, rh), _ang = cv2.minAreaRect(contour)
+        except cv2.error:
             return 0.0
-        fill = area / max(1.0, cw * ch)
-        aspect = min(cw, ch) / max(1, max(cw, ch))
-        return max(0.0, min(1.0, fill * aspect * 1.4))
+        if rw <= 0 or rh <= 0:
+            return 0.0
+        rect_fill = area / (rw * rh)
+        raspect = min(rw, rh) / max(rw, rh)
+        if rect_fill < 0.82:
+            return 0.0
+        if shape == "square":
+            if raspect < 0.80:
+                return 0.0
+        else:
+            if raspect > 0.80 or raspect < 0.15:
+                return 0.0
+        # küçük/anti-aliasing'li şekillerde tek eps yetmez; birkaç eps dene
+        for eps in (0.02, 0.03, 0.04, 0.05, 0.06, 0.07):
+            approx = cv2.approxPolyDP(contour, eps * peri, True)
+            if len(approx) == 4:
+                return float(max(0.6, min(1.0, 0.55 + 0.45 * rect_fill)))
+        return 0.0
+    if shape in ("pentagon", "hexagon"):
+        n = 5 if shape == "pentagon" else 6
+        hull_area = cv2.contourArea(cv2.convexHull(contour))
+        if hull_area <= 0:
+            return 0.0
+        solidity = area / hull_area
+        if solidity < 0.80:
+            return 0.0
+        for eps in (0.012, 0.015, 0.02, 0.025, 0.03, 0.04, 0.05):
+            approx = cv2.approxPolyDP(contour, eps * peri, True)
+            if len(approx) == n:
+                return float(max(0.6, min(1.0, 0.55 + 0.45 * solidity)))
+        return 0.0
     if shape == "circle":
-        peri = cv2.arcLength(contour, True)
         if peri <= 0:
             return 0.0
         circularity = 4 * 3.14159 * area / (peri * peri)
-        return max(0.0, min(1.0, circularity))
+        if circularity < 0.6:
+            return 0.0
+        # kare/üçgen/beşgen/altıgen de yuvarlak sayılabilir; köşe sayısı
+        # 7+ olmayan (belirgin köşeli) konturlar daire değildir
+        approx = cv2.approxPolyDP(contour, 0.025 * peri, True)
+        if 3 <= len(approx) <= 6:
+            return 0.0
+        return float(max(0.0, min(1.0, circularity)))
+    if shape == "star":
+        # Beş köşeli yıldız: gövde dışbükey örtüye göre oyuk (solidity
+        # ~0.45-0.70) ve 5 derin çentik (convexity defect) verir.
+        hull = cv2.convexHull(contour)
+        hull_area = cv2.contourArea(hull)
+        if hull_area <= 0:
+            return 0.0
+        solidity = area / hull_area
+        if not (0.25 <= solidity <= 0.80):
+            return 0.0
+        peri = cv2.arcLength(contour, True)
+        try:
+            hull_idx = cv2.convexHull(contour, returnPoints=False)
+            defects = cv2.convexityDefects(contour, hull_idx)
+        except cv2.error:
+            defects = None
+        deep = 0
+        if defects is not None:
+            for i in range(defects.shape[0]):
+                _s, _e, _f, d = defects[i, 0]
+                depth = d / 256.0
+                if depth > max(2.0, 0.025 * peri):
+                    deep += 1
+        if not (4 <= deep <= 8):
+            return 0.0
+        base = 1.0 - abs(solidity - 0.52) * 1.2
+        if deep == 5:
+            return float(max(0.6, min(1.0, base)))
+        return float(max(0.6, min(1.0, base * 0.85)))
     return 0.0
 
 
@@ -712,7 +802,8 @@ def solve_shape(pil_img, instruction: str) -> SolveResult:
         mask |= cv2.inRange(hsv, np.array([lo, 60, 60]),
                             np.array([hi, 255, 255]))
 
-    mask[: int(h * 0.17), :] = 0  # başlık bandı
+    # başlık bandı (başlık üstte ~%8; oyun alanının üst kısmını kesmemek için %10)
+    mask[: int(h * 0.10), :] = 0
     # dış sahneyi ele (hasar yazıları, canavarlar)
     field, _fbox = dialog_field(pil_img, seed=(w // 2, int(h * 0.45)))
     if field is not None:
@@ -1129,6 +1220,42 @@ def find_reference_automatically(pil_img) -> tuple[int, int, int, int] | None:
     hsv = cv2.cvtColor(img, cv2.COLOR_RGB2HSV)
     V = hsv[..., 2]
 
+    # 1) Asıl yer: başlık şeridinin SAĞ tarafındaki örnek eşya. Başlık metni
+    # solda/ortada kalır; parlak (altın/gümüş) örnekler eski parlaklık
+    # filtresine takılabildiği ve yanlışlıkla başlık harfi seçilebildiği için
+    # önce bu bölge aranır.
+    band_h = max(14, int(h * 0.14))
+    band = img[:band_h]
+    hb = hsv[:band_h]
+    Vb = hb[..., 2].astype(int)
+    Rb, Gb, Bb = (band[..., i].astype(int) for i in range(3))
+    cyan_b = (Gb > Rb + 25) & (Bb > Rb + 25)
+    for vthr in (80, 60):
+        m = ((Vb > vthr) & ~cyan_b).astype(np.uint8) * 255
+        m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
+        m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+        n, _lab, st, _cen = cv2.connectedComponentsWithStats(m, 8)
+        rcands = []
+        for i in range(1, n):
+            x, y, cw, ch, area = [int(v) for v in st[i]]
+            if area < 70 or cw < 9 or ch < 8:
+                continue
+            if cw > 0.35 * w or ch > band_h * 0.92:
+                continue
+            if x < w * 0.68:
+                continue  # başlık metni bölgesi
+            if cw * ch == 0 or area / float(cw * ch) < 0.35:
+                continue
+            if max(cw, ch) / float(min(cw, ch)) > 2.2:
+                continue
+            rcands.append((area, x, y, cw, ch))
+        if rcands:
+            rcands.sort(key=lambda t: -t[0])
+            _a, x, y, cw, ch = rcands[0]
+            pad = 3
+            return (max(0, x - pad), max(0, y - pad), cw + 2 * pad, ch + 2 * pad)
+
+    # 2) Geriye dönük yöntem: tüm başlık şeridinde metin olmayan en büyük öğe
     _, mask = _object_mask(pil_img, top_frac=0.0, bottom_frac=0.13)
 
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL,
@@ -1154,10 +1281,11 @@ def find_reference_automatically(pil_img) -> tuple[int, int, int, int] | None:
         return None
 
     merged = _merge_boxes(boxes, radius=18.0)
-    # önce sağ yarıdakiler, sonra büyük olan
-    merged.sort(key=lambda b: (b[0] + b[2] / 2 > w * 0.45, b[2] * b[3]),
-                reverse=True)
-    x, y, cw, ch = merged[0]
+    # sağdaki (başlık metninden uzak) adaylar varsa önce onlar, sonra en büyük
+    right = [b for b in merged if b[0] >= w * 0.62]
+    pool = right if right else merged
+    pool.sort(key=lambda b: b[2] * b[3], reverse=True)
+    x, y, cw, ch = pool[0]
     pad = 2
     return (max(0, x - pad), max(0, y - pad), cw + 2 * pad, ch + 2 * pad)
 
@@ -1797,7 +1925,68 @@ def _is_blank(pil_img) -> bool:
 
 # ---------- tek çağrıda çözüm ----------
 
+_CANON_DIALOG_W = 316.0
+
+
+def _scale_solve_result(result: SolveResult, factor: float) -> None:
+    """Çözüm koordinatlarını (merkez/kutu/sürükleme) ölçekler."""
+    if abs(factor - 1.0) < 1e-4:
+        return
+    seen = set()
+
+    def _scale_det(d):
+        if id(d) in seen:
+            return
+        seen.add(id(d))
+        d.center = (int(round(d.center[0] * factor)),
+                    int(round(d.center[1] * factor)))
+        x0, y0, x1, y1 = d.box
+        d.box = (int(round(x0 * factor)), int(round(y0 * factor)),
+                 int(round(x1 * factor)), int(round(y1 * factor)))
+
+    for d in list(result.detections) + list(result.click_order):
+        _scale_det(d)
+    if result.drag_from is not None:
+        result.drag_from = (int(round(result.drag_from[0] * factor)),
+                            int(round(result.drag_from[1] * factor)))
+    if result.drag_to is not None:
+        result.drag_to = (int(round(result.drag_to[0] * factor)),
+                          int(round(result.drag_to[1] * factor)))
+    ref = getattr(result, "extra_ref", None)
+    if isinstance(ref, (tuple, list)) and len(ref) == 4:
+        try:
+            result.extra_ref = tuple(int(round(float(v) * factor)) for v in ref)  # type: ignore[attr-defined]
+        except Exception:
+            pass
+
+
 def solve_auto(pil_img, engine) -> SolveResult:
+    """Pencereyi standart genişliğe getirir, çözer ve koordinatları geri ölçekler.
+
+    Bot kontrol penceresi oyun penceresiyle birlikte küçülüp büyüyebilir;
+    çözücüler 316 px genişlikteki görünüme göre ayarlıdır.
+    """
+    scale = 1.0
+    work = pil_img
+    try:
+        from PIL import Image
+
+        w, h = pil_img.size
+        if w > 0 and abs(w - _CANON_DIALOG_W) > 20:
+            scale = _CANON_DIALOG_W / float(w)
+            new_size = (int(round(_CANON_DIALOG_W)),
+                        max(1, int(round(h * scale))))
+            work = pil_img.resize(new_size, Image.Resampling.LANCZOS)
+    except Exception:
+        work, scale = pil_img, 1.0
+
+    result = _solve_auto_core(work, engine)
+    if abs(scale - 1.0) > 1e-4:
+        _scale_solve_result(result, 1.0 / scale)
+    return result
+
+
+def _solve_auto_core(pil_img, engine) -> SolveResult:
     """Başlığı okur, test tipini sınıflandırır ve doğru çözümleyiciyi çalıştırır."""
     instruction = extract_title(pil_img, engine)
     kind = classify_test_type(instruction)
