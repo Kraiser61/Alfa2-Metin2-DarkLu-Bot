@@ -677,25 +677,63 @@ class BotEngine:
             self._abandoned_panel_ignore_until = time.time() + ignore_panel_sec
         self._farm_state = "SEARCHING"
 
+    def _stop_character(self, hwnd: Optional[int], hold_sec: float = 0.25) -> None:
+        """Release held movement/turn keys and hold 's' long enough to break Alfa2 auto-approach."""
+        if hasattr(self.input, "key_up"):
+            for k in ("w", "q", "e"):
+                try:
+                    self.input.key_up(k)
+                except Exception:
+                    pass
+        self.input.hold_key("s", hold_sec, hwnd)
+
     def _close_target_panel(self, captured: CapturedFrame) -> bool:
-        """Click the far-right [X] icon on the open target HP panel so it doesn't confuse later steps."""
+        """Click the far-right [X] icon on the open target HP panel and verify it closed (max 2 clicks)."""
         if self.guard.triggered or self.mode == "PAUSED_ALARM":
             return False
         if not self.config.use_hp_bar_detection:
             return False
-        close_pos = self.hp_detector.get_close_button_pos(captured.bgr)
-        if close_pos is None:
-            return False
-        fx, fy = close_pos
-        sx, sy = captured.frame_to_screen(int(fx), int(fy))
-        self.input.left_click(sx, sy, captured.hwnd, jitter_px=1, clicks=1, fast=True)
-        self._dbg("Üst hedef paneli (X) kapatıldı")
-        time.sleep(0.08)
-        return True
+
+        hwnd = captured.hwnd
+        cur = captured
+        clicked_any = False
+
+        for attempt in range(2):
+            if hwnd is not None:
+                live = self.capture.capture(hwnd)
+                if live is not None:
+                    cur = live
+            close_pos = self.hp_detector.get_close_button_pos(cur.bgr)
+            if close_pos is None:
+                if clicked_any:
+                    self._dbg("Üst hedef paneli (X) kapatıldı")
+                    return True
+                return False
+            fx, fy = close_pos
+            sx, sy = cur.frame_to_screen(int(fx), int(fy))
+            self.input.left_click(sx, sy, hwnd, jitter_px=1, clicks=1, fast=True)
+            clicked_any = True
+            time.sleep(0.10)
+            if hwnd is None:
+                self._dbg("Üst hedef paneli (X) kapatıldı")
+                return True
+            verify = self.capture.capture(hwnd)
+            if verify is None or self.hp_detector.get_close_button_pos(verify.bgr) is None:
+                self._dbg("Üst hedef paneli (X) kapatıldı" if attempt == 0 else "Üst hedef paneli (X) kapatıldı (2. tık)")
+                return True
+            cur = verify
+
+        self._dbg("Üst hedef paneli (X) kapatılamadı, devam ediliyor")
+        return clicked_any
+
+    def _stop_and_close_target(self, captured: CapturedFrame, hold_sec: float = 0.25) -> bool:
+        """Stop walking FIRST (breaks auto-run), settle briefly, then close the top target HP bar via [X]."""
+        self._stop_character(captured.hwnd, hold_sec=hold_sec)
+        time.sleep(0.06)
+        return self._close_target_panel(captured)
 
     def _abandon_stalled_metin(self, captured: CapturedFrame, reason: str) -> None:
         """Abandon an unkillable/unreachable Metin: stop -> close [X] -> turn -> walk -> SEARCHING."""
-        hwnd = captured.hwnd
         if self._target_pos is not None:
             self.detector.add_blacklist_spot(*self._target_pos, duration_sec=35.0)
         self.navigator.add_world_blacklist(
@@ -705,13 +743,10 @@ class BotEngine:
         self._dbg("Metin bırakıldı (hasar almadı), yeni yere gidiliyor")
         self.sub_state = "Metin bırakıldı, yeni yere gidiliyor"
 
-        # 1. Stop character cleanly
-        self.input.hold_key("s", 0.16, hwnd)
+        # 1. Stop character cleanly FIRST, then close the open top-center target HP panel via [X]
+        self._stop_and_close_target(captured, hold_sec=0.25)
 
-        # 2. Close the open top-center target HP panel by clicking its far-right [X] icon
-        self._close_target_panel(captured)
-
-        # 3. Rotate camera by configured abandon angle (default 120° = 4 x 30° step duration)
+        # 2. Rotate camera by configured abandon angle (default 120° = 4 x 30° step duration)
         step_dur = max(0.15, min(0.60, float(getattr(self.config, "cam_turn_step_sec", 0.32))))
         turn_deg = max(0.0, min(360.0, float(getattr(self.config, "abandon_turn_angle_deg", 120.0))))
         if turn_deg > 0.5:
@@ -1011,9 +1046,8 @@ class BotEngine:
                     else:
                         self._dbg(f"Hedef: {self._verdict_label(verdict)}")
                     if verdict == "NON_METIN":
-                        # Immediately drop confirmed monster target (e.g. Yeti, Kızgın Hastal. Mızrakçı) instead of wasting stall time!
-                        self.input.hold_key("s", 0.14, hwnd)
-                        self._close_target_panel(captured)
+                        # Immediately stop walking, close the target HP panel [X], and drop confirmed monster target!
+                        self._stop_and_close_target(captured, hold_sec=0.25)
                         if self._target_pos is not None:
                             self.detector.add_blacklist_spot(*self._target_pos, duration_sec=22.0)
                         self.navigator.add_world_blacklist(
@@ -1045,8 +1079,7 @@ class BotEngine:
                         shown_pct = pct_val if pct_val is not None else (target_status.abs_hp_ratio * 100.0)
                         logger.info("Contested Metin skipped (<95%% HP): %.1f%% (raw=%r)", shown_pct, raw_name)
                         self._dbg(f"Başkası kesiyor (%{shown_pct:.0f}), atlandı")
-                        self.input.hold_key("s", 0.14, hwnd)
-                        self._close_target_panel(captured)
+                        self._stop_and_close_target(captured, hold_sec=0.25)
                         if self._target_pos is not None:
                             self.detector.add_blacklist_spot(*self._target_pos, duration_sec=35.0)
                         self.navigator.add_world_blacklist(

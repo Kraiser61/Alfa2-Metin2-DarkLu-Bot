@@ -48,7 +48,13 @@ _qa_imports_ok = False
 _qa_import_error = ""
 try:
     from .captcha_qa import QAConfig, load_qa_config
-    from .captcha_qa.solvers import solve_auto, _arrow_angle, _rotate_buttons, detect_undo_state
+    from .captcha_qa.solvers import (
+        solve_auto,
+        _arrow_angle,
+        _rotate_buttons,
+        detect_undo_state,
+        find_order_badges,
+    )
     from .captcha_qa.math_expr import solve_math_expression, find_modal_box
     from .captcha_qa.dialog import find_dialog_box
     from .captcha_qa.ocr_engine import OCREngine
@@ -987,20 +993,15 @@ class BotCheckGuard:
             return True
 
     def _qa_handle_failure(self, reason: str, frame_bgr: np.ndarray) -> bool:
-        """QA çözemedi. QA açıkken alarm ÇALMAZ: kısa erteleyip yeniden dener.
+        """QA sabırlı deneme döngüsünden sonra çözemediyse (veya çalışamıyorsa) alarmı çalar.
 
-        Yeni gelen bot/panel kapanmadan tekrar tekrar çözülmeyi dener; alarm
-        yalnızca QA kapalıyken veya fallback açıkça istenip QA kapalıysa çalar.
+        `fallback_to_alarm` false ise alarm yerine kısa erteleme uygulanır.
         """
-        try:
-            qa_on = bool(load_qa_config().qa_enabled)
-        except Exception:
-            qa_on = False
-        if qa_on or not self._qa_fallback_alarm_enabled():
+        if not self._qa_fallback_alarm_enabled():
             with self._lock:
                 self._snooze_until_ts = time.time() + 1.5
                 self._last_ocr_ts = time.time()
-            logger.warning("QA: çözüm başarısız; alarm çalmıyor, 1.5sn sonra yeniden denenecek")
+            logger.warning("QA: çözüm başarısız; fallback_to_alarm kapalı, 1.5sn sonra yeniden denenecek")
             return False
         self._raise_alarm(reason, frame_bgr)
         return True
@@ -1021,7 +1022,7 @@ class BotCheckGuard:
         ox, oy = origin
         try:
             if ttype == "islem":
-                math_res = solve_math_expression(frame, engine)
+                math_res = solve_math_expression(frame, engine, modal_box=box)
                 logger.info(
                     "QA math: ifade=%r cevap=%r tuşlar=%s notlar=%s",
                     math_res.expression, math_res.answer, math_res.key_sequence,
@@ -1113,11 +1114,18 @@ class BotCheckGuard:
                 self._emit_qa_event("Bot kontrol: Oyun penceresi öne getirilemedi, alarm veriliyor")
                 return "failed"
 
-            # Sabırlı çözüm döngüsü: başarısız olursa / yanlış cevap gelirse /
-            # yeni bot gelirse alarm ÇALMADAN taze kareyle tekrar dener.
-            max_attempts = int(getattr(qa_cfg, "solve_max_attempts", 30) or 30)
+            # Sabırlı çözüm döngüsü: yanlış cevapta yeni soru gelebildiği için
+            # alarmı hemen çalmaz. Ancak solve_max_attempts veya alarm_after_sec
+            # aşılırsa (ör. 12 deneme / 60 sn) güvenli yedek olarak "failed" döner
+            # ve çağıran alarmı çalar (oyunun 5 dk atma süresinden çok önce).
+            max_attempts = max(1, int(getattr(qa_cfg, "solve_max_attempts", 12) or 12))
+            alarm_after_sec = max(10.0, float(getattr(qa_cfg, "alarm_after_sec", 60.0) or 60.0))
+            loop_started_ts = time.time()
             last_frame = frame_bgr
             last_type = ""
+            undo_clicks = 0
+            last_badge_count: Optional[int] = None
+            attempts_done = 0
             for attempt in range(max_attempts):
                 # 1) Taze kare + modal kutusu
                 frame, origin = self._qa_snapshot(last_frame, hwnd)
@@ -1143,25 +1151,61 @@ class BotCheckGuard:
                     )
                     return "solved"
 
-                # 1b) "Yanlış cevap, yeni soru." + "Geri al" durumu: önce geri al,
-                # ardından taze kareyle normal çözüme devam et.
+                # Zaman bütçesi kontrolü (önce modal kapandı mı kontrol edildi ki çözülen testte alarm çalmasın)
+                elapsed_qa = time.time() - loop_started_ts
+                if attempt >= 2 and elapsed_qa >= alarm_after_sec:
+                    logger.warning(
+                        "QA: %.0fsn süre bütçesi aşıldı (%d deneme); alarm çalınıyor",
+                        elapsed_qa, attempts_done,
+                    )
+                    self._emit_qa_event(
+                        f"Bot kontrol: {elapsed_qa:.0f} sn içinde çözülemedi ({attempts_done} deneme), alarm çalınıyor"
+                    )
+                    return "failed"
+                attempts_done = attempt + 1
+
+                # 1b) "Yanlış cevap, yeni soru." + "Geri al" durumu:
+                # Alfa2'de "Yanlış cevap" yazısı yeni soruda da ekranda kalabilir ve
+                # "Geri al" yalnızca daha önce tıklanmış sarı sıra rozetlerini (1, 2...) siler.
+                # Bu yüzden rozet yoksa (veya tıklama rozet sayısını düşürmüyorsa) 'Geri al'a
+                # basmadan doğrudan solve_auto() ile soruyu çözmeye geç.
                 pil_crop = self._qa_crop_pil(frame, box)
                 try:
                     undo_found, undo_c = detect_undo_state(pil_crop, engine)
                 except Exception:
                     undo_found, undo_c = False, None
                 if undo_found and undo_c is not None:
-                    logger.info("QA: 'Yanlış cevap' durumu algılandı; 'Geri al'a tıklanıyor (deneme=%d, merkez=%s)", attempt + 1, undo_c)
-                    self._emit_qa_event("Bot kontrol: Yanlış cevap uyarısı çıktı, 'Geri al' butonuna tıklanıyor")
-                    pre_mouse = HumanMouse(
-                        jitter_px=float(getattr(qa_cfg, "mouse_jitter_px", 4.0) or 4.0),
-                        min_delay=0.15, max_delay=0.35,
-                        speed_factor=float(getattr(qa_cfg, "mouse_speed_factor", 1.0) or 1.0),
+                    try:
+                        badge_count = len(find_order_badges(pil_crop))
+                    except Exception:
+                        badge_count = 0
+                    can_undo = (
+                        badge_count > 0
+                        and undo_clicks < 6
+                        and (last_badge_count is None or badge_count < last_badge_count)
                     )
-                    pre_mouse.click(0, int(origin[0] + box[0] + undo_c[0]),
-                                    int(origin[1] + box[1] + undo_c[1]))
-                    time.sleep(0.8)
-                    continue
+                    if can_undo:
+                        last_badge_count = badge_count
+                        undo_clicks += 1
+                        logger.info(
+                            "QA: 'Yanlış cevap' + %d sarı rozet algılandı; 'Geri al'a tıklanıyor (deneme=%d, merkez=%s)",
+                            badge_count, attempt + 1, undo_c,
+                        )
+                        self._emit_qa_event(
+                            f"Bot kontrol: Önceki yanlış seçim temizleniyor ('Geri al', kalan rozet: {badge_count})"
+                        )
+                        pre_mouse = HumanMouse(
+                            jitter_px=float(getattr(qa_cfg, "mouse_jitter_px", 4.0) or 4.0),
+                            min_delay=0.15, max_delay=0.35,
+                            speed_factor=float(getattr(qa_cfg, "mouse_speed_factor", 1.0) or 1.0),
+                        )
+                        pre_mouse.click(0, int(origin[0] + box[0] + undo_c[0]),
+                                        int(origin[1] + box[1] + undo_c[1]))
+                        time.sleep(0.55)
+                        continue
+                else:
+                    undo_clicks = 0
+                    last_badge_count = None
 
                 # 2) Test tipini belirle ve çöz
                 try:
@@ -1170,6 +1214,8 @@ class BotCheckGuard:
                     logger.error("QA: solve_auto hatası: %s", exc, exc_info=True)
                     time.sleep(0.6)
                     continue
+                undo_clicks = 0
+                last_badge_count = None
                 ttype = result.test_type
                 last_type = ttype
                 logger.info(
@@ -1261,10 +1307,32 @@ class BotCheckGuard:
                 logger.warning("QA: tıklama sonrası modal hâlâ görünüyor (%s, %s); düzeltip yeniden denenecek (deneme=%d)", ttype, summary, attempt + 1)
                 self._emit_qa_event("Bot kontrol: Pencere kapanmadı, tekrar deneniyor")
 
-            logger.warning("QA: %d denemede çözülemedi; alarm çalmadan kısa süre sonra yeniden denenecek", max_attempts)
-            self._emit_qa_event(f"Bot kontrol: {max_attempts} denemede çözülemedi, kısa süre sonra tekrar bakılacak")
-            self._qa_clear_trigger(snooze_sec=2.0, chat_snooze_sec=15.0)
-            return "skip"
+            # Son güvenlik kontrolü: son deneme tam bu sırada modalı kapattıysa alarm çalma
+            final_frame, _ = self._qa_snapshot(last_frame, hwnd)
+            if (
+                self._qa_find_dialog_box(final_frame) is None
+                and self._check_alfa2_modal_box(final_frame) is None
+            ):
+                self._qa_clear_trigger(snooze_sec=0.35, chat_snooze_sec=60.0)
+                self._qa_solved_count += 1
+                logger.info(
+                    "QA tester: bot kontrolü (%s) son kontrolde çözüldü (deneme=%d; toplam=%d); alarm iptal",
+                    last_type, attempts_done, self._qa_solved_count,
+                )
+                self._emit_qa_event(
+                    f"Bot kontrol çözüldü ({self._qa_type_label(last_type)}, {attempts_done}. deneme) -> devam ediliyor"
+                )
+                return "solved"
+
+            elapsed_qa = time.time() - loop_started_ts
+            logger.warning(
+                "QA: %d denemede (%.0fsn) çözülemedi; alarm çalınıyor",
+                attempts_done, elapsed_qa,
+            )
+            self._emit_qa_event(
+                f"Bot kontrol: {attempts_done} denemede ({elapsed_qa:.0f} sn) çözülemedi, alarm çalınıyor"
+            )
+            return "failed"
         except Exception as exc:
             logger.error("QA solver hatası: %s", exc, exc_info=True)
             return "failed"

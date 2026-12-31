@@ -250,6 +250,7 @@ class OnnxYoloDetector:
         self._gpu_out_shape: Optional[tuple[int, ...]] = None
         self._gpu_cls_idx: int = 0
         self._gpu_init_tried: bool = False
+        self._gpu_last_pad: tuple[int, int, int, int] = (-1, -1, -1, -1)
         self._torch = None
 
     @property
@@ -356,7 +357,10 @@ class OnnxYoloDetector:
         pad_y = (size - new_h) // 2
 
         rs = torch.nn.functional.interpolate(t_f, size=(new_h, new_w), mode="bilinear", align_corners=False)
-        self._gpu_inp.fill_(114.0 / 255.0)
+        pad_key = (pad_x, pad_y, new_w, new_h)
+        if pad_key != self._gpu_last_pad:
+            self._gpu_inp.fill_(114.0 / 255.0)
+            self._gpu_last_pad = pad_key
         self._gpu_inp[:, :, pad_y : pad_y + new_h, pad_x : pad_x + new_w] = rs
         torch.cuda.synchronize()
         self.session.run_with_iobinding(self._io_binding)
@@ -378,7 +382,7 @@ class OnnxYoloDetector:
         torch = self._torch
         arr = np.ascontiguousarray(frame_img) if not frame_img.flags["C_CONTIGUOUS"] else frame_img
         t_img = torch.from_numpy(arr).to("cuda", non_blocking=True)
-        return t_img[:, :, [2, 1, 0]].permute(2, 0, 1).unsqueeze(0).float().mul_(1.0 / 255.0)
+        return t_img.flip(-1).permute(2, 0, 1).unsqueeze(0).float().mul_(1.0 / 255.0)
 
     def _detect_gpu_io(
         self, frame_img: np.ndarray, conf_thresh: float, nms_thresh: float
@@ -625,24 +629,36 @@ class MultiModelDetector:
         )
 
     @staticmethod
-    def _is_foliage_false_positive(d: Detection, frame_bgr: Optional[np.ndarray]) -> bool:
+    def _is_foliage_false_positive(
+        d: Detection,
+        frame_bgr: Optional[np.ndarray],
+        full_hsv: Optional[np.ndarray] = None,
+    ) -> bool:
         """Reject 2nd-village autumn orange-leaf trees and green trees/bushes while keeping 100% of real Metin stones."""
-        if frame_bgr is None or frame_bgr.size == 0:
-            return False
-        fh, fw = frame_bgr.shape[:2]
-        x1 = max(0, min(fw - 1, d.x1))
-        y1 = max(0, min(fh - 1, d.y1))
-        x2 = max(x1 + 1, min(fw, d.x2))
-        y2 = max(y1 + 1, min(fh, d.y2))
-        patch = frame_bgr[y1:y2, x1:x2]
-        ph, pw = patch.shape[:2]
-        if ph < 8 or pw < 8:
-            return False
-        # Inspect central 50% core where the Metin rock/glow sits vs tree leaves
-        cy1, cy2 = ph // 4, max(ph // 4 + 1, (ph * 3) // 4)
-        cx1, cx2 = pw // 4, max(pw // 4 + 1, (pw * 3) // 4)
-        core = patch[cy1:cy2, cx1:cx2]
-        hsv = cv2.cvtColor(core, cv2.COLOR_BGR2HSV)
+        if full_hsv is not None:
+            ph, pw = full_hsv.shape[:2]
+            if ph < 8 or pw < 8:
+                return False
+            cy1, cy2 = ph // 4, max(ph // 4 + 1, (ph * 3) // 4)
+            cx1, cx2 = pw // 4, max(pw // 4 + 1, (pw * 3) // 4)
+            hsv = full_hsv[cy1:cy2, cx1:cx2]
+        else:
+            if frame_bgr is None or frame_bgr.size == 0:
+                return False
+            fh, fw = frame_bgr.shape[:2]
+            x1 = max(0, min(fw - 1, d.x1))
+            y1 = max(0, min(fh - 1, d.y1))
+            x2 = max(x1 + 1, min(fw, d.x2))
+            y2 = max(y1 + 1, min(fh, d.y2))
+            patch = frame_bgr[y1:y2, x1:x2]
+            ph, pw = patch.shape[:2]
+            if ph < 8 or pw < 8:
+                return False
+            # Inspect central 50% core where the Metin rock/glow sits vs tree leaves
+            cy1, cy2 = ph // 4, max(ph // 4 + 1, (ph * 3) // 4)
+            cx1, cx2 = pw // 4, max(pw // 4 + 1, (pw * 3) // 4)
+            core = patch[cy1:cy2, cx1:cx2]
+            hsv = cv2.cvtColor(core, cv2.COLOR_BGR2HSV)
         cH, cS, cV = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
 
         # Vivid autumn orange/gold foliage (2nd-village orange trees: org_yel=0.48..0.90, coreS=176..214, cStone=0.01..0.15)
@@ -665,6 +681,7 @@ class MultiModelDetector:
         d: Detection,
         frame_bgr: Optional[np.ndarray],
         map_profile: str = "sohan",
+        full_hsv: Optional[np.ndarray] = None,
     ) -> bool:
         """Reject colorless white/gray road rocks on all maps, plus Sohan-only white/ice mobs on 'sohan'.
 
@@ -673,21 +690,26 @@ class MultiModelDetector:
           - Blue/purple ice monsters (Buz Adam, Buz Bocegi, Hastalikli Mizrakci): ice>=0.36, warm<=0.09
           - Real Metin stones (incl. Lv.65 Olum & Lv.55 Seytan on bright snow): coreS>=67.8, highSat>=0.12, ice<=0.10
         """
-        if frame_bgr is None or frame_bgr.size == 0:
-            return False
-        fh, fw = frame_bgr.shape[:2]
-        x1 = max(0, min(fw - 1, d.x1))
-        y1 = max(0, min(fh - 1, d.y1))
-        x2 = max(x1 + 1, min(fw, d.x2))
-        y2 = max(y1 + 1, min(fh, d.y2))
-        patch = frame_bgr[y1:y2, x1:x2]
-        ph, pw = patch.shape[:2]
-        if ph < 8 or pw < 8:
-            return False
+        if full_hsv is None:
+            if frame_bgr is None or frame_bgr.size == 0:
+                return False
+            fh, fw = frame_bgr.shape[:2]
+            x1 = max(0, min(fw - 1, d.x1))
+            y1 = max(0, min(fh - 1, d.y1))
+            x2 = max(x1 + 1, min(fw, d.x2))
+            y2 = max(y1 + 1, min(fh, d.y2))
+            patch = frame_bgr[y1:y2, x1:x2]
+            ph, pw = patch.shape[:2]
+            if ph < 8 or pw < 8:
+                return False
+            full_hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+        else:
+            ph, pw = full_hsv.shape[:2]
+            if ph < 8 or pw < 8:
+                return False
         cy1, cy2 = ph // 4, max(ph // 4 + 1, (ph * 3) // 4)
         cx1, cx2 = pw // 4, max(pw // 4 + 1, (pw * 3) // 4)
-        core_hsv = cv2.cvtColor(patch[cy1:cy2, cx1:cx2], cv2.COLOR_BGR2HSV)
-        full_hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+        core_hsv = full_hsv[cy1:cy2, cx1:cx2]
         core_s = float(np.mean(core_hsv[:, :, 1]))
         f_h, f_s, f_v = full_hsv[:, :, 0], full_hsv[:, :, 1], full_hsv[:, :, 2]
         max_s = int(f_s.max())
@@ -729,18 +751,16 @@ class MultiModelDetector:
         filtered: list[Detection] = []
         inv_left = detect_right_inventory_left_x(frame_bgr) if frame_bgr is not None and frame_bgr.size > 0 else None
         map_prof = str(getattr(self.config, "map_profile", "sohan") or "sohan")
+        has_frame = frame_bgr is not None and frame_bgr.size > 0
+        fh, fw = frame_bgr.shape[:2] if has_frame else (0, 0)
         for d in merged:
             if not self._is_plausible_stone_box(d, w, h):
-                continue
-            if self._is_foliage_false_positive(d, frame_bgr):
-                continue
-            if self._is_colorless_rock_or_ice_mob(d, frame_bgr, map_profile=map_prof):
                 continue
             dx, dy = d.center
             if dy < top_ex or dy > bot_ex:
                 continue
             px, py = d.click_point
-            # Exclude ALL Alfa2 non-clickable HUD zones (title, buffs, target panel, icons, Discord/Instagram, minimap, chat, open Envanter)
+            # Exclude ALL Alfa2 non-clickable HUD zones (cheaper than HSV check; run BEFORE HSV!)
             if is_in_blocked_hud(dx, dy, w, h, inv_left=inv_left) or is_in_blocked_hud(px, py, w, h, inv_left=inv_left):
                 continue
             if not include_center:
@@ -750,6 +770,20 @@ class MultiModelDetector:
                     continue
                 if abs(px - cx_screen) <= 36.0 * sx and abs(py - (h * 0.54)) <= 54.0 * sy:
                     continue
+            # Single shared HSV conversion per surviving candidate for both foliage and rock/ice checks
+            patch_hsv: Optional[np.ndarray] = None
+            if has_frame:
+                x1 = max(0, min(fw - 1, d.x1))
+                y1 = max(0, min(fh - 1, d.y1))
+                x2 = max(x1 + 1, min(fw, d.x2))
+                y2 = max(y1 + 1, min(fh, d.y2))
+                patch = frame_bgr[y1:y2, x1:x2]
+                if patch.shape[0] >= 8 and patch.shape[1] >= 8:
+                    patch_hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+            if self._is_foliage_false_positive(d, frame_bgr, full_hsv=patch_hsv):
+                continue
+            if self._is_colorless_rock_or_ice_mob(d, frame_bgr, map_profile=map_prof, full_hsv=patch_hsv):
+                continue
             filtered.append(d)
         return filtered
 

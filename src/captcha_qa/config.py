@@ -39,9 +39,11 @@ class QAConfig:
     rotate_tolerance_deg: float = 7.5  # ok bu kadar yakınsa "yukarı" sayılır
     rotate_max_presses: int = 14  # güvenlik sınırı
 
-    # Başarı sonrası davranış
-    resume_after_solve: bool = True  # Solved müse bilgi verildikten sonra oyuna devam et
-    fallback_to_alarm: bool = True  # QA çözümü başarısızsa alarmı çal
+    # Başarı sonrası ve alarm eskalasyon davranışı
+    resume_after_solve: bool = True  # Çözülünce oyuna otomatik devam et
+    fallback_to_alarm: bool = True  # QA sabırlı denemelerden sonra çözemezse alarmı çal
+    solve_max_attempts: int = 12  # Yeni soru geldiğinde alarmdan önce denenecek maksimum sayı
+    alarm_after_sec: float = 60.0  # Modal bu süre boyunca çözülemeden açık kalırsa alarmı çal (sn)
 
 
 def save_cfg(cfg: "QAConfig", path: str | Path) -> None:

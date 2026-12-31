@@ -275,6 +275,7 @@ class AsyncFrameGrabber:
     def __init__(self, capture: WindowCapture) -> None:
         self._capture = capture
         self._lock = threading.Lock()
+        self._cond = threading.Condition(self._lock)
         self._target_hwnd: Optional[int] = None
         self._active = False
         self._stop = threading.Event()
@@ -311,6 +312,8 @@ class AsyncFrameGrabber:
     def stop(self) -> None:
         self._active = False
         self._stop.set()
+        with self._cond:
+            self._cond.notify_all()
         if self._thread is not None:
             self._thread.join(timeout=1.0)
             self._thread = None
@@ -330,10 +333,11 @@ class AsyncFrameGrabber:
                 pkt = self._capture.capture(hwnd)
             except Exception:
                 pkt = None
-            with self._lock:
+            with self._cond:
                 if hwnd == self._target_hwnd:
                     self._latest = pkt
                     self._seq += 1
+                    self._cond.notify_all()
             if pkt is None:
                 time.sleep(0.08)
             else:
@@ -343,22 +347,23 @@ class AsyncFrameGrabber:
                     time.sleep(rem)
 
     def get_latest(self, wait_new_sec: float = 0.045) -> Optional[tuple[CapturedFrame, Optional[np.ndarray]]]:
-        """Return (CapturedFrame, None) waiting briefly for a fresh frame so FPS stays crisp."""
+        """Return (CapturedFrame, None) waiting on a Condition for a fresh frame (zero busy-wait polling)."""
         import time
 
         deadline = time.perf_counter() + max(0.0, wait_new_sec)
-        while not self._stop.is_set():
-            with self._lock:
+        with self._cond:
+            while not self._stop.is_set():
                 pkt = self._latest
                 seq = self._seq
-            if pkt is not None and seq != self._last_consumed_seq:
-                self._last_consumed_seq = seq
-                if isinstance(pkt, CapturedFrame):
-                    return pkt, None
-                bgra, left, top, w, h, hwnd = pkt
-                bgr = cv2.cvtColor(bgra, cv2.COLOR_BGRA2BGR)
-                return CapturedFrame(bgr=bgr, screen_left=left, screen_top=top, width=w, height=h, hwnd=hwnd), bgra
-            if time.perf_counter() >= deadline:
-                break
-            time.sleep(0.001)
+                if pkt is not None and seq != self._last_consumed_seq:
+                    self._last_consumed_seq = seq
+                    if isinstance(pkt, CapturedFrame):
+                        return pkt, None
+                    bgra, left, top, w, h, hwnd = pkt
+                    bgr = cv2.cvtColor(bgra, cv2.COLOR_BGRA2BGR)
+                    return CapturedFrame(bgr=bgr, screen_left=left, screen_top=top, width=w, height=h, hwnd=hwnd), bgra
+                rem = deadline - time.perf_counter()
+                if rem <= 0.0:
+                    break
+                self._cond.wait(timeout=rem)
         return None

@@ -155,7 +155,7 @@ def _label_to_op(text: str, mask_shape) -> str:
         return "-" if t in ("−", "–", "—") else t
     if t in ("x", "X", "×", "✕", "*", "Y", "Х", "х"):
         return "*"
-    if t in ("÷", "/", ":", ":", "=") and t != "=":
+    if t in ("÷", "/", ":"):
         return "/"
     if t in ("=", "==", "≡", "な", "二", "＝"):
         return "="
@@ -289,40 +289,6 @@ def evaluate_tokens(tokens: list[_Token]) -> tuple[str, int | float | None, list
         elif op == "-":
             res = res - n  # type: ignore[operator]
 
-    if isinstance(res, float) and res.is_integer():
-        res = int(res)
-
-    expr = str(nums[0])
-    for op, n in zip(ops, nums[1:]):
-        expr += f" {op} {n}"
-    return expr, res, []
-
-    # * ve / önce
-    reduced_nums: list[object] = [nums[0]]
-    reduced_ops: list[str] = []
-    for op, n in zip(ops, nums[1:]):
-        if op in ("*", "/"):
-            a = reduced_nums.pop()
-            if op == "*":
-                reduced_nums.append(a * n)  # type: ignore[operator]
-            else:
-                if n == 0:
-                    return "", None, ["sıfıra bölme"]
-                if isinstance(a, int) and a % n == 0:
-                    reduced_nums.append(a // n)
-                else:
-                    reduced_nums.append(a / n)
-        else:
-            reduced_nums.append(n)
-            reduced_ops.append(op)
-    res: object = reduced_nums[0]
-    for op, n in zip(reduced_ops, reduced_nums[1:]):
-        if op == "+":
-            res = res + n  # type: ignore[operator]
-        elif op == "-":
-            res = res - n  # type: ignore[operator]
-
-    # tam sayıysa int'e çevir
     if isinstance(res, float) and res.is_integer():
         res = int(res)
 
@@ -492,7 +458,7 @@ def _classify_math_glyph(bgr, box, mask_crop, engine) -> tuple[str, str, float]:
         return "-", "op", 0.85
 
     # '=' ayırma: iki ayrı yatay bant
-    if aspect >= 1.1 and runs >= 2 and aspect >= 1.5:
+    if aspect >= 1.5 and runs >= 2:
         return "=", "eq", 0.85
 
     # OCR varyantları: maske tabanlı siyah-beyaz görüntü (arka plan gürültüsü temiz)
@@ -513,7 +479,11 @@ def _classify_math_glyph(bgr, box, mask_crop, engine) -> tuple[str, str, float]:
             pil = Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
         pil = pil.resize((pil.width * scale, pil.height * scale), Image.Resampling.LANCZOS)
         pil = ImageOps.expand(pil, border=20, fill=(255, 255, 255))
-        res = engine(pil, use_cls=False)
+        # Tek glif kırpımında det aşaması gereksiz ve yavaş; yalnızca rec çalıştır
+        try:
+            res = engine(pil, use_det=False, use_cls=False)
+        except TypeError:
+            res = engine(pil, use_cls=False)
         from .recognize import _extract
         items = [(t.strip(), float(s)) for _b, t, s in _extract(res) if t.strip()]
         items.sort(key=lambda t: (len(t[0]), -t[1]))
@@ -609,9 +579,12 @@ def find_keypad_in_modal(modal_bgr, engine) -> dict[str, tuple[int, int]]:
 # Ana çözücü
 # --------------------------------------------------------------------------
 
-def solve_math_expression(frame_bgr, engine) -> MathSolveResult:
+def solve_math_expression(
+    frame_bgr, engine, modal_box: tuple[int, int, int, int] | None = None
+) -> MathSolveResult:
     """'İşlemin sonucunu yaz' testini çözer (çerçeve BGR üzerinde çalışır).
 
+    modal_box: isteğe bağlı (x, y, w, h) kutusu; verilirse find_modal_box tekrar çalışmaz.
     Sonuç tıklanacak tuşlar `click_order` (Detection listesi, çerçeve mutlak
     koordinatları) olarak döner; tıklanacak bir şey yoksa boş kalır.
     """
@@ -620,7 +593,11 @@ def solve_math_expression(frame_bgr, engine) -> MathSolveResult:
     started = time.perf_counter()
     result = MathSolveResult(test_type="islem")
 
-    modal = find_modal_box(frame_bgr)
+    if modal_box is not None:
+        bx, by, bw, bh = modal_box
+        modal = (int(bx), int(by), int(bx + bw), int(by + bh))
+    else:
+        modal = find_modal_box(frame_bgr)
     if modal is None:
         result.notes.append("modal kutusu bulunamadı")
         return result

@@ -20,5 +20,7 @@
     "islem"
   ],
   "resume_after_solve": true,
-  "fallback_to_alarm": true
+  "fallback_to_alarm": true,
+  "solve_max_attempts": 12,
+  "alarm_after_sec": 60.0
 }

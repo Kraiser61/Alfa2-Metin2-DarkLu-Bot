@@ -137,11 +137,12 @@ def classify_test_type(instruction: str) -> str:
     ise sayi tipine düşer.
     """
     t = fold(instruction)
-    # mağaza / çevrimdışı ekranları bot kontrol testi değildir
+    # mağaza / çevrimdışı ekranları ve DarkLu arayüzü bot kontrol testi değildir
     if any(k in t for k in ("magaza", "cevrimdisi", "cevrim disi", "kalan sure",
-                            "bakiye", "deposu", "isinlan")):
+                            "bakiye", "deposu", "isinlan", "oyun penceresi",
+                            "metin tasi modu")):
         return "test_degil"
-    if "farkli" in t and ("esya" in t or "olan" in t):
+    if ("farkli" in t or "farkl" in t) and ("esya" in t or "olan" in t):
         return "farkli"
     if "kaydir" in t or ("parca" in t and "bosluk" in t):
         return "kaydir"
@@ -149,13 +150,13 @@ def classify_test_type(instruction: str) -> str:
         return "cevir"
     if "resimdeki" in t and "rakam" in t:
         return "rakam_yaz"
-    if any(k in t for k in ("islemin sonucunu", "islem sonucunu", "sonucunu yaz", "islemin sonucu")):
+    if any(k in t for k in ("islemin sonucunu", "islem sonucunu", "sonucunu yaz", "islemin sonucu")) or ("islem" in t and "sonuc" in t):
         return "islem"
     if any(k in t for k in ("kucukten", "buyuge", "rakam", "sayi")):
         return "sayi"
     if any(k in t for k in ("kac tane", "kac adet", "kactane", "tane")):
         return "sayma"
-    if any(k in t for k in ("ucgen", "kare", "daire", "cember", "yildiz",
+    if any(k in t for k in ("ucgen", "kare", "daire", "cember", "yuvarlak", "yildiz",
                             "besgen", "altigen", "dikdortgen")):
         return "sekil"
     return "bilinmiyor"
@@ -222,6 +223,88 @@ def dialog_field(pil_img, seed=None):
     box = (int(xs.min()), int(ys.min()),
            int(xs.max() - xs.min() + 1), int(ys.max() - ys.min() + 1))
     return field, box
+
+def _is_order_badge(rgb, hsv, box, glyph_mask, dialog_w: int = 316) -> bool:
+    """Detect Alfa2's circular pale-yellow clicked-order badge (1..9) on 'sayi' captchas."""
+    import cv2
+    import numpy as np
+
+    bx, by, bw, bh = box
+    scale = max(0.5, float(dialog_w) / 316.0)
+    min_sz = 12.0 * scale
+    max_sz = 34.0 * scale
+    if not (min_sz <= bw <= max_sz and min_sz <= bh <= max_sz):
+        return False
+    aspect = float(bw) / max(1.0, float(bh))
+    if not (0.82 <= aspect <= 1.22):
+        return False
+    mask_fill = float((glyph_mask > 0).mean())
+    if mask_fill < 0.55:
+        return False
+    cnts, _ = cv2.findContours(glyph_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not cnts:
+        return False
+    c = max(cnts, key=cv2.contourArea)
+    area = cv2.contourArea(c)
+    peri = cv2.arcLength(c, True)
+    if peri <= 0:
+        return False
+    circ = (4.0 * np.pi * area) / (peri * peri)
+    if circ < 0.78:
+        return False
+    p_hsv = hsv[by:by + bh, bx:bx + bw]
+    if p_hsv.size == 0:
+        return False
+    yellow = (
+        (p_hsv[..., 0] >= 15) & (p_hsv[..., 0] <= 34)
+        & (p_hsv[..., 1] >= 75) & (p_hsv[..., 1] <= 198)
+        & (p_hsv[..., 2] >= 190)
+    )
+    return float(yellow.mean()) >= 0.42
+
+
+def find_order_badges(pil_img) -> list[tuple[int, int, int, int]]:
+    """Return bounding boxes (x, y, w, h) of circular yellow clicked-order badges in the dialog."""
+    import cv2
+    import numpy as np
+
+    img = np.array(pil_img.convert("RGB"))
+    h, w = img.shape[:2]
+    hsv = cv2.cvtColor(img, cv2.COLOR_RGB2HSV)
+    yellow = (
+        (hsv[..., 0] >= 15) & (hsv[..., 0] <= 34)
+        & (hsv[..., 1] >= 75) & (hsv[..., 1] <= 198)
+        & (hsv[..., 2] >= 190)
+    ).astype(np.uint8) * 255
+    yellow[:int(h * 0.17), :] = 0
+    yellow[int(h * 0.80):, :] = 0
+    closed = cv2.morphologyEx(
+        yellow, cv2.MORPH_CLOSE,
+        cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)),
+    )
+    scale = max(0.5, float(w) / 316.0)
+    min_sz = 12.0 * scale
+    max_sz = 34.0 * scale
+    badges: list[tuple[int, int, int, int]] = []
+    for c in cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
+        bx, by, bw, bh = cv2.boundingRect(c)
+        if not (min_sz <= bw <= max_sz and min_sz <= bh <= max_sz):
+            continue
+        aspect = float(bw) / max(1.0, float(bh))
+        if not (0.82 <= aspect <= 1.22):
+            continue
+        area = cv2.contourArea(c)
+        peri = cv2.arcLength(c, True)
+        if peri <= 0:
+            continue
+        circ = (4.0 * np.pi * area) / (peri * peri)
+        if circ < 0.78:
+            continue
+        fill = float((yellow[by:by + bh, bx:bx + bw] > 0).mean())
+        if fill >= 0.42:
+            badges.append((bx, by, bw, bh))
+    return badges
+
 
 def _glyph_crops(pil_img) -> list[tuple[tuple[int, int, int, int],
                                          "np.ndarray"]]:
@@ -350,6 +433,10 @@ def _glyph_crops(pil_img) -> list[tuple[tuple[int, int, int, int],
                 dup = True
                 break
         if not dup:
+            # Skip Alfa2's circular pale-yellow clicked-order badges (e.g. (1), (2)),
+            # which OCR otherwise misreads as digit '0' with 0.99 confidence.
+            if _is_order_badge(img, hsv, box, gmask, dialog_w=w):
+                continue
             final.append((box, gmask))
     return final
 
@@ -631,8 +718,9 @@ def solve_numbers(pil_img, engine) -> SolveResult:
 
 _COLOR_RANGES = {  # OpenCV HSV H aralığı (0-179)
     "yesil": [(40, 80)],
+    "turkuaz": [(80, 98)],
     "kirmizi": [(0, 10), (170, 179)],
-    "mavi": [(95, 125)],
+    "mavi": [(92, 128)],
     "sari": [(20, 35)],
     "mor": [(125, 155)],
     "turuncu": [(10, 20)],
@@ -640,14 +728,14 @@ _COLOR_RANGES = {  # OpenCV HSV H aralığı (0-179)
 }
 
 _COLOR_WORDS = {
-    "yesil": "yesil", "kirmizi": "kirmizi", "kırmızı": "kirmizi",
+    "yesil": "yesil", "turkuaz": "turkuaz", "kirmizi": "kirmizi", "kırmızı": "kirmizi",
     "mavi": "mavi", "sari": "sari", "sarı": "sari",
     "mor": "mor", "turuncu": "turuncu", "pembe": "pembe",
 }
 
 _SHAPE_WORDS = {
     "ucgen": "triangle", "üçgen": "triangle",
-    "kare": "square", "daire": "circle", "cember": "circle",
+    "kare": "square", "daire": "circle", "cember": "circle", "yuvarlak": "circle",
     "yildiz": "star", "yıldız": "star",
     "besgen": "pentagon", "beşgen": "pentagon",
     "altigen": "hexagon", "altıgen": "hexagon",
@@ -946,11 +1034,24 @@ def _object_patches(pil_img) -> list[tuple[int, int, int, int]]:
     out = cv2.morphologyEx(out, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
     n, lab, st, _ = cv2.connectedComponentsWithStats(out, 8)
     boxes = []
+    k5 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
     for i in range(1, n):
         x, y, cw, ch, area = [int(v) for v in st[i]]
-        if area < 140 or cw < 12 or ch < 12 or cw > 80 or ch > 80:
+        if area < 140 or cw < 12 or ch < 12:
             continue
-        if area / float(cw * ch) < 0.25:
+        if cw > 80 or ch > 80 or area / float(cw * ch) < 0.25:
+            # Mor/yeşil/mavi dalga çizgisi birden fazla eşyayı tek dev bileşende
+            # birleştirdiyse, yalnızca bu bileşene 5x5 açma uygulayıp eşyaları kurtar.
+            sub = (lab[y:y + ch, x:x + cw] == i).astype(np.uint8) * 255
+            sub = cv2.morphologyEx(sub, cv2.MORPH_OPEN, k5)
+            sn, _sl, sst, _ = cv2.connectedComponentsWithStats(sub, 8)
+            for j in range(1, sn):
+                sx, sy, sw, sh, sarea = [int(v) for v in sst[j]]
+                if sarea < 120 or sw < 12 or sh < 12 or sw > 80 or sh > 80:
+                    continue
+                if sarea / float(sw * sh) < 0.25:
+                    continue
+                boxes.append((x + sx, y + sy, sw, sh))
             continue
         boxes.append((x, y, cw, ch))
     changed = True
@@ -977,7 +1078,7 @@ def _object_patches(pil_img) -> list[tuple[int, int, int, int]]:
     return boxes
 
 
-def _patch_signature(pil_img, box) -> "np.ndarray":
+def _patch_signature(pil_img, box, rgb_arr=None) -> "np.ndarray":
     """Eşya imzası: H/V/S histogramları + ortalama S, ortalama V, doluluk.
 
     Renk tonu + parlaklık eşyayı ayırır (ör. soluk kahve yelpaze ile parlak
@@ -987,7 +1088,7 @@ def _patch_signature(pil_img, box) -> "np.ndarray":
     import numpy as np
 
     x, y, w, h = box
-    img = np.array(pil_img.convert("RGB"))
+    img = rgb_arr if rgb_arr is not None else np.array(pil_img.convert("RGB"))
     H_, W_ = img.shape[:2]
     x = max(0, min(W_ - 1, int(x)))
     y = max(0, min(H_ - 1, int(y)))
@@ -1018,6 +1119,53 @@ def _patch_signature(pil_img, box) -> "np.ndarray":
         [float(sat.mean()), float(val.mean()), float(sel.mean())], dtype=np.float32)])
 
 
+def _rot_lab_ncc_scores(rgb_arr, ref_box, cand_boxes, size: int = 24) -> list[float]:
+    """Döndürme duyarsız Lab yapı korelasyonu (referans sprite'ı 12 açıda önbellekler)."""
+    import cv2
+    import numpy as np
+
+    if not cand_boxes:
+        return []
+    H, W = rgb_arr.shape[:2]
+
+    def _norm_patch(box):
+        x, y, w, h = box
+        x0 = max(0, min(W - 1, int(x)))
+        y0 = max(0, min(H - 1, int(y)))
+        x1 = max(x0 + 1, min(W, x0 + max(1, int(w))))
+        y1 = max(y0 + 1, min(H, y0 + max(1, int(h))))
+        crop = rgb_arr[y0:y1, x0:x1]
+        side = max(1, max(crop.shape[0], crop.shape[1]))
+        sq = np.zeros((side, side, 3), dtype=np.uint8)
+        dy = (side - crop.shape[0]) // 2
+        dx = (side - crop.shape[1]) // 2
+        sq[dy:dy + crop.shape[0], dx:dx + crop.shape[1]] = crop
+        return cv2.resize(sq, (size, size), interpolation=cv2.INTER_AREA)
+
+    pa = _norm_patch(ref_box)
+    center = (size / 2.0, size / 2.0)
+    ref_vecs = []
+    for ang in range(0, 360, 30):
+        ra = pa if ang == 0 else cv2.warpAffine(
+            pa, cv2.getRotationMatrix2D(center, ang, 1.0), (size, size), borderValue=(0, 0, 0)
+        )
+        la = cv2.cvtColor(ra, cv2.COLOR_RGB2LAB).astype(np.float32)
+        la -= la.mean(axis=(0, 1), keepdims=True)
+        nrm = float(np.linalg.norm(la)) + 1e-6
+        ref_vecs.append((la / nrm).reshape(-1))
+    ref_mat = np.stack(ref_vecs, axis=0)  # (12, D)
+
+    out: list[float] = []
+    for b in cand_boxes:
+        pb = _norm_patch(b)
+        lb = cv2.cvtColor(pb, cv2.COLOR_RGB2LAB).astype(np.float32)
+        lb -= lb.mean(axis=(0, 1), keepdims=True)
+        nrm = float(np.linalg.norm(lb)) + 1e-6
+        vec = (lb / nrm).reshape(-1)
+        out.append(max(0.0, float((ref_mat @ vec).max())))
+    return out
+
+
 def _similarity(sig_a, sig_b) -> float:
     """İki eşya imzası arasındaki benzerlik (0-1)."""
     import numpy as np
@@ -1037,22 +1185,24 @@ def _similarity(sig_a, sig_b) -> float:
 def _match_threshold(sims: list[float]) -> float:
     """Benzerlik listesinden eşik seçer.
 
-    Sıralı benzerliklerde en büyük "boşluk" (ör.0.39 ->0.09) varsa
-    oradan kesilir; belirgin boşluk yoksa mutlak/orel bir taban kullanılır.
+    Sıralı benzerliklerde üst kümedeki (order[i] >= 0.50) en büyük boşluktan
+    kesilir; belirgin boşluk yoksa göreceli taban kullanılır.
     """
     if not sims:
         return 1.0
     order = sorted(sims, reverse=True)
     best_gap, gap_idx = 0.0, None
     for i in range(len(order) - 1):
+        if order[i] < 0.50:
+            break
         gap = order[i] - order[i + 1]
         if gap > best_gap:
             best_gap, gap_idx = gap, i
-    if best_gap >= 0.12 and gap_idx is not None:
-        thr = (order[gap_idx] + order[gap_idx + 1]) / 2
+    if best_gap >= 0.085 and gap_idx is not None:
+        thr = (order[gap_idx] + order[gap_idx + 1]) / 2.0
     else:
-        thr = max(0.35, 0.6 * order[0])
-    return max(0.2, thr)
+        thr = max(0.35, 0.65 * order[0])
+    return max(0.20, thr)
 
 
 def solve_count(pil_img, ref_box: tuple[int, int, int, int],
@@ -1067,17 +1217,24 @@ def solve_count(pil_img, ref_box: tuple[int, int, int, int],
     """
     import time
 
+    import numpy as np
+
     started = time.perf_counter()
     result = SolveResult(test_type="sayma")
     result.notes.append(f"referans kutu: {ref_box}")
 
-    ref_sig = _patch_signature(pil_img, ref_box)
+    rgb_arr = np.array(pil_img.convert("RGB"))
+    ref_sig = _patch_signature(pil_img, ref_box, rgb_arr=rgb_arr)
     boxes = _object_patches(pil_img)
+    ncc_scores = _rot_lab_ncc_scores(rgb_arr, ref_box, boxes)
 
     scored = []
-    for box in boxes:
-        sig = _patch_signature(pil_img, box)
-        scored.append((box, _similarity(ref_sig, sig)))
+    for box, ncc in zip(boxes, ncc_scores):
+        sig = _patch_signature(pil_img, box, rgb_arr=rgb_arr)
+        col_sim = _similarity(ref_sig, sig)
+        # Renk imzası + döndürme duyarsız yapısal Lab korelasyonu (geometrik ortalama)
+        comb = (max(1e-4, col_sim) ** 0.65) * (max(1e-4, ncc) ** 0.35)
+        scored.append((box, float(comb)))
 
     sims = [s for _b, s in scored]
     threshold = _match_threshold(sims)
@@ -1298,12 +1455,12 @@ from .config import load_qa_config
 ROTATE_STEP_DEG = float(getattr(load_qa_config(), "rotate_step_deg", 15.0))
 
 
-def _odd_mask(pil_img):
+def _odd_mask(pil_img, v_thresh: int = 66):
     """'Farklı olan eşya' için tema-bağımsız nesne maskesi.
 
     Koyu temada eşyalar arka planla aynı parlaklıkta olabilir; bu yüzden
-    maske parlak piksellerden (V>74) kurulur ve açık yeşil dalga çizgisi
-    (G baskın) elenir. Küçük konfeti noktaları morfolojik açma ile gider.
+    maske parlak piksellerden (V>v_thresh) kurulur. Küçük konfeti noktaları
+    morfolojik açma ile gider.
     """
     import cv2
     import numpy as np
@@ -1311,12 +1468,13 @@ def _odd_mask(pil_img):
     img = np.array(pil_img.convert("RGB"))
     hsv = cv2.cvtColor(img, cv2.COLOR_RGB2HSV)
     V = hsv[..., 2].astype(int)
-    mask = (V > 66)
+    mask = (V > v_thresh)
     return img, mask.astype(np.uint8) * 255, hsv
 
 
 def _odd_objects(pil_img, top_frac: float = 0.10,
-                 bottom_frac: float = 0.90) -> list[tuple[int, int, int, int]]:
+                 bottom_frac: float = 0.90,
+                 precomputed=None) -> list[tuple[int, int, int, int]]:
     """'Farklı olan eşya' için nesne kutuları (başlık ve tuş takımı hariç).
 
     İnce dalga çizgileri 5x5 morfolojik açma ile silinir; eşyalar kalın
@@ -1325,38 +1483,49 @@ def _odd_objects(pil_img, top_frac: float = 0.10,
     import cv2
     import numpy as np
 
-    img, mask, hsv = _odd_mask(pil_img)
+    img, mask, hsv = precomputed if precomputed is not None else _odd_mask(pil_img)
     h, w = mask.shape[:2]
-    m = mask.copy()
-    m[: int(h * top_frac), :] = 0
-    m[int(h * bottom_frac):, :] = 0
-    m[:, :3] = 0
-    m[:, -3:] = 0
-    m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
-    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
-    n, labels, stats, _ = cv2.connectedComponentsWithStats(m, 8)
-    boxes = []
-    for i in range(1, n):
-        x, y, cw, ch, area = [int(v) for v in stats[i]]
-        if area < 120 or cw < 12 or ch < 12:
-            continue
-        if cw > 100 or ch > 110:
-            continue
-        if cw / float(ch) > 3.5 or ch / float(cw) > 3.5:
-            continue
-        if area / float(cw * ch) < 0.20:
-            continue
-        boxes.append((x, y, cw, ch))
+
+    def _extract_boxes(src_mask):
+        m = src_mask.copy()
+        m[: int(h * top_frac), :] = 0
+        m[int(h * bottom_frac):, :] = 0
+        m[:, :3] = 0
+        m[:, -3:] = 0
+        m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+        m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+        n, _labels, stats, _ = cv2.connectedComponentsWithStats(m, 8)
+        out = []
+        for i in range(1, n):
+            x, y, cw, ch, area = [int(v) for v in stats[i]]
+            if area < 120 or cw < 12 or ch < 12:
+                continue
+            if cw > 100 or ch > 110:
+                continue
+            if cw / float(ch) > 3.5 or ch / float(cw) > 3.5:
+                continue
+            if area / float(cw * ch) < 0.20:
+                continue
+            out.append((x, y, cw, ch))
+        return out
+
+    boxes = _extract_boxes(mask)
+    if len(boxes) < 3:
+        # Koyu eşyalar için daha düşük parlaklık eşiği yedeği
+        fallback_mask = (hsv[..., 2] > 56).astype(np.uint8) * 255
+        fb_boxes = _extract_boxes(fallback_mask)
+        if len(fb_boxes) > len(boxes):
+            boxes = fb_boxes
     return boxes
 
 
-def _odd_color_feature(pil_img, box) -> "np.ndarray":
+def _odd_color_feature(pil_img, box, precomputed=None) -> "np.ndarray":
     """Nesne için renk/parlaklık imzası (H, S, V histogramı)."""
     import cv2
     import numpy as np
 
     x, y, w, h = box
-    img, _mask, hsv = _odd_mask(pil_img)
+    img, _mask, hsv = precomputed if precomputed is not None else _odd_mask(pil_img)
     x = max(0, min(img.shape[1] - 1, int(x)))
     y = max(0, min(img.shape[0] - 1, int(y)))
     w = max(1, min(img.shape[1] - x, int(w)))
@@ -1368,7 +1537,7 @@ def _odd_color_feature(pil_img, box) -> "np.ndarray":
     return hist / s if s > 0 else hist
 
 
-def _canon_masks(pil_img, box, size: int = 56):
+def _canon_masks(pil_img, box, size: int = 56, precomputed=None):
     """Nesne maskesini PCA çerçevesine hizalar (ölçek + döndürme duyarsız).
 
     Benzerlik dönüşümüne duyarsız 4 varyant (ayna x, ayna y, 180°) döner.
@@ -1377,7 +1546,7 @@ def _canon_masks(pil_img, box, size: int = 56):
     import numpy as np
 
     x, y, w, h = box
-    img, mask, hsv = _odd_mask(pil_img)
+    _img, mask, _hsv = precomputed if precomputed is not None else _odd_mask(pil_img)
     crop = mask[y:y + h, x:x + w]
     crop = cv2.morphologyEx(crop, cv2.MORPH_OPEN,
                             cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
@@ -1424,14 +1593,15 @@ def solve_odd(pil_img) -> SolveResult:
 
     started = time.perf_counter()
     result = SolveResult(test_type="farkli")
-    boxes = _odd_objects(pil_img)
+    pre = _odd_mask(pil_img)
+    boxes = _odd_objects(pil_img, precomputed=pre)
     if len(boxes) < 3:
         result.notes.append(f"nesne sayısı yetersiz: {len(boxes)}")
         result.elapsed_ms = int((time.perf_counter() - started) * 1000)
         return result
 
-    variants = [_canon_masks(pil_img, b) for b in boxes]
-    colors = [_odd_color_feature(pil_img, b) for b in boxes]
+    variants = [_canon_masks(pil_img, b, precomputed=pre) for b in boxes]
+    colors = [_odd_color_feature(pil_img, b, precomputed=pre) for b in boxes]
     n = len(boxes)
     score = []
     for a in range(n):
@@ -1499,6 +1669,8 @@ def _drag_boxes(pil_img):
         x, y, cw, ch, area = stats[i]
         if cw < 30 or ch < 25 or area < 50:
             continue
+        if cw > 150 or ch > 150 or max(cw, ch) / max(1, min(cw, ch)) > 2.5:
+            continue
         inner = img[y + ch // 4:y + 3 * ch // 4,
                     x + cw // 4:x + 3 * cw // 4]
         boxes.append((int(x), int(y), int(cw), int(ch), float(inner.mean())))
@@ -1547,12 +1719,16 @@ def _arrow_angle(pil_img) -> float | None:
     h, w = img.shape[:2]
     hsv = cv2.cvtColor(img, cv2.COLOR_RGB2HSV)
     S, V = hsv[..., 1].astype(int), hsv[..., 2].astype(int)
-    m = ((S > 110) & (V > 150)).astype(np.uint8)
-    m[: int(h * 0.16), :] = 0
-    m[int(h * 0.76):, :] = 0
-    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
-    m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
-    n, labels, stats, _ = cv2.connectedComponentsWithStats(m, 8)
+    n = 0
+    for s_thr, v_thr in ((110, 150), (60, 140)):
+        m = ((S > s_thr) & (V > v_thr)).astype(np.uint8)
+        m[: int(h * 0.16), :] = 0
+        m[int(h * 0.76):, :] = 0
+        m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+        m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+        n, labels, stats, _ = cv2.connectedComponentsWithStats(m, 8)
+        if n >= 2:
+            break
     if n < 2:
         return None
     big = max(range(1, n), key=lambda i: stats[i][4])
@@ -1683,25 +1859,22 @@ def solve_rotate(pil_img) -> SolveResult:
     return result
 
 
-def _read_digit_sequence(pil_img, engine) -> str:
-    """Görselin üst-orta bandındaki rakam dizisini OCR ile okur."""
-    from PIL import Image, ImageOps
+def _read_digit_sequence_pass(band_pil, engine, scale: int = 4) -> str:
+    """Single OCR pass over a digit-sequence band image."""
+    from PIL import Image
 
-    w, h = pil_img.size
-    band = pil_img.crop((0, int(h * 0.16), w, int(h * 0.50)))
-    band = band.resize((band.width * 4, band.height * 4),
-                       Image.Resampling.LANCZOS)
-    band = ImageOps.autocontrast(band)
-    res = engine(band, use_cls=False)
+    up = band_pil.resize((band_pil.width * scale, band_pil.height * scale),
+                         Image.Resampling.LANCZOS)
+    res = engine(up, use_cls=False)
 
     cands: list[tuple[int, int, int, str]] = []
     for box, text, score in _extract(res):
-        if score < 0.3:
+        if score < 0.30:
             continue
         t = "".join(ch for ch in text.strip() if ch.isdigit())
         if not t:
             continue
-        x0, y0, x1, y1 = [int(round(v / 4.0)) for v in box]
+        x0, y0, x1, _y1 = [int(round(v / float(scale))) for v in box]
         cands.append((x0, x1, y0, t))
 
     # aynı yerdeki çakışan okumalarda en uzun metni tut (uzun olan tam
@@ -1721,16 +1894,50 @@ def _read_digit_sequence(pil_img, engine) -> str:
     return "".join(c[3] for c in kept)
 
 
+def _pick_best_digit_read(candidates: list[str], preferred_len: int = 5) -> str:
+    """Prefer exact preferred_len (5 in Alfa2 rakam_yaz); otherwise prefer the longest read."""
+    valid = [c for c in candidates if c]
+    if not valid:
+        return ""
+    for c in valid:
+        if len(c) == preferred_len:
+            return c
+    return max(valid, key=len)
+
+
+def _read_digit_sequence(pil_img, engine) -> str:
+    """Görselin üst-orta bandındaki rakam dizisini OCR ile okur (çok geçişli)."""
+    from PIL import ImageOps
+
+    w, h = pil_img.size
+    band = pil_img.crop((0, int(h * 0.16), w, int(h * 0.56)))
+    reads: list[str] = []
+    # 1) Hızlı geçiş: autocontrast @ 4x
+    first = _read_digit_sequence_pass(ImageOps.autocontrast(band), engine, scale=4)
+    reads.append(first)
+    if len(first) == 5:
+        return first
+    # 2) Eksik/boşsa ham renkli bant @ 4x ve autocontrast @ 3x dene
+    raw4 = _read_digit_sequence_pass(band, engine, scale=4)
+    reads.append(raw4)
+    if len(raw4) == 5:
+        return raw4
+    auto3 = _read_digit_sequence_pass(ImageOps.autocontrast(band), engine, scale=3)
+    reads.append(auto3)
+    return _pick_best_digit_read(reads, preferred_len=5)
+
+
 def _glyphs_by_color(pil_img) -> list[tuple[tuple[int, int, int, int], "np.ndarray", float]]:
     """Renk kümeli glif bulucu (rakam_yaz: dalga çizgileri gliflerin üstünden geçer).
 
     Ayristirma:
       1) Doygun parlak maskeyi 5x5 açma ile temizle: ince dalga çizgileri
-         silinir, glif çekirdekleri (kalın bölgeler) kalir.
-      2) Ayni renk tonundaki (hue) yakin çekirdek parçalarini tek glifte
-         birleştir (dalga bir glifi ortadan böldüyse).
-      3) Her glifin rengine göre bölgesel maskeyi yeniden kur, en büyük
-         bileşeni saf glif olarak al.
+         silinir, glif çekirdekleri (kalın bölgeler) kalır.
+      2) Siyah dış kontur (V < 24) kontrolüyle dalga tepelerini ele.
+      3) Aynı renk tonundaki (hue) yakın parçaları dalga boşluğu üzerinden
+         (12 px'e kadar) tek glifte birleştir.
+      4) Birleştirilen TÜM çekirdeklerin yakın çevresinde glifi yeniden kur
+         (tek parçayı değil tamamını korur; taşan dalga uçlarını almaz).
     """
     import cv2
     import numpy as np
@@ -1745,7 +1952,8 @@ def _glyphs_by_color(pil_img) -> list[tuple[tuple[int, int, int, int], "np.ndarr
     opened = cv2.morphologyEx(mask, cv2.MORPH_OPEN,
                               cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
     n, labels, stats, _c = cv2.connectedComponentsWithStats(opened, 8)
-    comps = []
+    raw_comps = []
+    outlined_comps = []
     for i in range(1, n):
         x, y, cw, ch, area = [int(v) for v in stats[i]]
         if area < 40 or cw > 70 or ch > 70 or min(cw, ch) < 5:
@@ -1754,7 +1962,24 @@ def _glyphs_by_color(pil_img) -> list[tuple[tuple[int, int, int, int], "np.ndarr
             continue
         rows, cols = np.where(labels == i)
         hue = float(np.median(hsv[rows, cols, 0]))
-        comps.append({"x": x, "y": y, "w": cw, "h": ch, "area": area, "hue": hue})
+        sub_m = (labels[y:y + ch, x:x + cw] == i).astype(np.uint8) * 255
+        comp = {
+            "x": x, "y": y, "w": cw, "h": ch, "area": area, "hue": hue,
+            "parts": [(x, y, cw, ch, sub_m)],
+        }
+        raw_comps.append(comp)
+        # Alfa2 rakam_yaz rakamlarının tamamında koyu dış kontur vardır (dalga çizgilerinde yoktur)
+        pad = 3
+        xa, ya = max(0, x - pad), max(0, y - pad)
+        xb, yb = min(w, x + cw + pad), min(h, y + ch + pad)
+        fm = np.zeros((yb - ya, xb - xa), dtype=np.uint8)
+        fm[(y - ya):(y - ya + ch), (x - xa):(x - xa + cw)] = sub_m
+        ring = (cv2.dilate(fm, np.ones((5, 5), np.uint8)) > 0) & (fm == 0)
+        dark_ring = float((hsv[ya:yb, xa:xb, 2][ring] < 24).mean()) if ring.any() else 0.0
+        if dark_ring >= 0.08:
+            outlined_comps.append(comp)
+
+    comps = outlined_comps if outlined_comps else raw_comps
 
     changed = True
     while changed:
@@ -1764,11 +1989,11 @@ def _glyphs_by_color(pil_img) -> list[tuple[tuple[int, int, int, int], "np.ndarr
                 a, b = comps[i], comps[j]
                 dh = abs(a["hue"] - b["hue"])
                 dh = min(dh, 180 - dh)
-                if dh > 14:
+                if dh > 16:
                     continue
                 gx = max(b["x"] - (a["x"] + a["w"]), a["x"] - (b["x"] + b["w"]), 0)
                 gy = max(b["y"] - (a["y"] + a["h"]), a["y"] - (b["y"] + b["h"]), 0)
-                if gx > 4 or gy > 4:
+                if gx > 12 or gy > 12:
                     continue
                 x0 = min(a["x"], b["x"])
                 y0 = min(a["y"], b["y"])
@@ -1777,9 +2002,12 @@ def _glyphs_by_color(pil_img) -> list[tuple[tuple[int, int, int, int], "np.ndarr
                 if max(x1 - x0, y1 - y0) > 65:
                     continue
                 area = a["area"] + b["area"]
-                comps[i] = {"x": x0, "y": y0, "w": x1 - x0, "h": y1 - y0,
-                            "area": area,
-                            "hue": (a["hue"] * a["area"] + b["hue"] * b["area"]) / area}
+                comps[i] = {
+                    "x": x0, "y": y0, "w": x1 - x0, "h": y1 - y0,
+                    "area": area,
+                    "hue": (a["hue"] * a["area"] + b["hue"] * b["area"]) / area,
+                    "parts": a["parts"] + b["parts"],
+                }
                 comps.pop(j)
                 changed = True
                 break
@@ -1789,28 +2017,29 @@ def _glyphs_by_color(pil_img) -> list[tuple[tuple[int, int, int, int], "np.ndarr
     out = []
     for g in comps:
         if g["w"] < 12 or g["h"] < 12 or g["area"] < 80:
-            continue  # dalga/yıldız parçaları
+            continue
         x, y, cw, ch = g["x"], g["y"], g["w"], g["h"]
         pad = 3
         xa, ya = max(0, x - pad), max(0, y - pad)
         xb, yb = min(w, x + cw + pad), min(h, y + ch + pad)
+        core_union = np.zeros((yb - ya, xb - xa), dtype=np.uint8)
+        for px, py, pw, ph, pm in g["parts"]:
+            core_union[(py - ya):(py - ya + ph), (px - xa):(px - xa + pw)] = np.maximum(
+                core_union[(py - ya):(py - ya + ph), (px - xa):(px - xa + pw)], pm
+            )
+        near_core = cv2.dilate(core_union, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
         roi = hsv[ya:yb, xa:xb]
         hue = roi[..., 0].astype(int)
         dh = np.minimum(np.abs(hue - g["hue"]), 180 - np.abs(hue - g["hue"]))
-        gm = ((dh <= 16) & (roi[..., 1] > 60) & (roi[..., 2] > 60)).astype(np.uint8) * 255
-        nn, ll, ss, _ = cv2.connectedComponentsWithStats(gm, 8)
-        if nn <= 1:
-            continue
-        k = 1 + int(np.argmax(ss[1:, 4]))
-        sub = (ll == k).astype(np.uint8) * 255
-        ys, xs = np.where(sub > 0)
+        gm = ((dh <= 14) & (roi[..., 1] > 60) & (roi[..., 2] > 60) & (near_core > 0)).astype(np.uint8) * 255
+        ys, xs = np.where(gm > 0)
         if len(xs) < 60:
             continue
         bx, by = int(xs.min()), int(ys.min())
         bw, bh = int(xs.max()) - bx + 1, int(ys.max()) - by + 1
         if bw < 12 or bh < 12:
             continue
-        out.append(((xa + bx, ya + by, bw, bh), sub[by:by + bh, bx:bx + bw], g["hue"]))
+        out.append(((xa + bx, ya + by, bw, bh), gm[by:by + bh, bx:bx + bw], g["hue"]))
     out.sort(key=lambda t: t[0][0])
     return out
 
@@ -1820,29 +2049,47 @@ _DIGIT_FROM_LETTER = {"S": "5", "B": "8", "Z": "2", "G": "6", "O": "0",
 
 
 def _digits_via_glyphs(pil_img, engine) -> str:
-    """OCR rakam okuyamazsa (dalgalı/renkli tema) glif tabanlı rakam dizisi okur."""
+    """OCR rakam okuyamazsa/eksik okursa glif tabanlı rakam dizisi okur.
+
+    rakam_yaz testinde tüm glifler rakamdır (harf dikkat dağıtıcı yoktur),
+    bu yüzden eğik gliflerde OCR'ın harf sandığı çıktılar _DIGIT_FROM_LETTER
+    ile rakama çevrilir.
+    """
     out = []
     for box, glyph, _hue in _glyphs_by_color(pil_img):
         label, kind, _conf = _classify_glyph(pil_img, box, glyph, engine)
+        dig = ""
         if kind == "number" and label.isdigit() and len(label) == 1:
-            out.append((box[0] + box[2] / 2.0, label))
+            dig = label
+        elif kind == "letter" and label.upper() in _DIGIT_FROM_LETTER:
+            dig = _DIGIT_FROM_LETTER[label.upper()]
+        if dig:
+            out.append((box[0] + box[2] / 2.0, dig))
     out.sort(key=lambda t: t[0])
     return "".join(t[1] for t in out)
 
 
 def solve_digits_write(pil_img, engine) -> SolveResult:
-    """'Resimdeki rakamları yaz': görseldeki rakamı oku, tuş takımıyla yaz."""
+    """'Resimdeki rakamları yaz': görseldeki rakamı oku (genelde 5 hane), tuş takımıyla yaz."""
     import time
 
     started = time.perf_counter()
     result = SolveResult(test_type="rakam_yaz")
-    digits = _read_digit_sequence(pil_img, engine)
+    ocr_digits = _read_digit_sequence(pil_img, engine)
+    glyph_digits = ""
+    if len(ocr_digits) != 5:
+        # OCR boş veya eksik (<5 hane, örn. '252') okuduysa glif yedeğini de çalıştır
+        glyph_digits = _digits_via_glyphs(pil_img, engine)
+        result.notes.append(f"glif yedeği: okunan rakamlar {glyph_digits!r}")
+    digits = _pick_best_digit_read([ocr_digits, glyph_digits], preferred_len=5)
+    source = "OCR" if digits and digits == ocr_digits else "glif"
+    result.notes.append(f"okunan rakamlar: {digits!r} ({len(digits)} hane, kaynak={source})")
     if not digits:
-        # OCR renkli/dalgalı temada boş dönebilir: glif tabanlı yedek
-        digits = _digits_via_glyphs(pil_img, engine)
-        result.notes.append(f"glif yedeği: okunan rakamlar {digits!r}")
-    result.notes.append(f"okunan rakamlar: {digits!r}")
-    if not digits:
+        result.elapsed_ms = int((time.perf_counter() - started) * 1000)
+        return result
+    if len(digits) < 3:
+        # 1-2 haneli okuma neredeyse kesinlikle eksiktir; yanlış girmek yerine yeniden dene
+        result.notes.append("eksik okuma (<3 hane); taze kareyle yeniden denenecek")
         result.elapsed_ms = int((time.perf_counter() - started) * 1000)
         return result
     result.answer = int(digits)
@@ -1893,18 +2140,22 @@ def detect_undo_state(pil_img, engine):
         res = engine(up, use_cls=False)
     except Exception:
         return False, None
-    found = False
+    has_wrong = False
     undo_center = None
+    all_texts: list[str] = []
     for box, text, score in _extract(res):
-        if score < 0.45:
+        if score < 0.40:
             continue
         t = fold(text)
-        if "geri al" in t or "yanlis cevap" in t:
-            found = True
+        all_texts.append(t)
         if "geri al" in t:
             x1, yy1, x2, yy2 = box[0] / 3.0, box[1] / 3.0, box[2] / 3.0, box[3] / 3.0
             undo_center = (int((x1 + x2) / 2), int(y0 + (yy1 + yy2) / 2))
-    return found, undo_center
+    joined = " ".join(all_texts)
+    # Require the actual error text — NEVER trigger solely on the permanent 'Geri al' button!
+    if "yanlis cevap" in joined or ("yanlis" in joined and ("cevap" in joined or "yeni" in joined)):
+        has_wrong = True
+    return has_wrong, undo_center
 
 
 def _is_blank(pil_img) -> bool:

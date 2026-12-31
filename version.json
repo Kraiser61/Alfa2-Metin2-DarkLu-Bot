@@ -1,9 +1,9 @@
 {
-    "version":  "4.0.10",
+    "version":  "4.0.11",
     "repo":  "Kraiser61/Alfa2-Metin2-DarkLu-Bot",
     "version_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/latest/download/version.json",
-    "zip_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/download/v4.0.10/darklu_patch_v4.0.10.zip",
-    "sha256":  "6E2328D6194857007A12E1EB7F699629089803B7B11B3353BB91E814B4FE8FA6",
+    "zip_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/download/v4.0.11/darklu_patch_v4.0.11.zip",
+    "sha256":  "8DF5688523F4D5618C337FFBBD47294B6609B4CA924CC52AEEF6FE550C873FE0",
     "deps_changed":  false,
-    "notes":  "Onizlemedeki ust/alt yatay cizgiler kaldirildi, Canli Debugger\u0027a sade Turkce bot kontrol hamle gunlugu eklendi."
+    "notes":  "QA: sayi Geri al dongusu ve sari rozet duzeltmesi, rakam_yaz cok gecisli OCR/glif iyilestirmesi, sayma dalga bolme + Lab NCC, islem 6.7x hizlandirma, sabirli alarm eskalasyonu (12 deneme / 60 sn). Hedef terk ederken once dur + X kapat dogrulamasi. CUDA ve AsyncFrameGrabber optimizasyonlari."
 }
