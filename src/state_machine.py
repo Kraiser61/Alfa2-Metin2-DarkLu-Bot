@@ -309,6 +309,20 @@ class BotEngine:
             self.stats.bot_check_count += 1
             self.stats.bot_check_solved += 1
 
+    def get_system_summary(self) -> str:
+        """Zero-overhead summary of YOLO backend, OCR engine, and game window DPI."""
+        try:
+            dpi_pct = 100
+            if self.target_hwnd is not None:
+                raw_dpi = int(ctypes.windll.user32.GetDpiForWindow(int(self.target_hwnd)))
+                if raw_dpi > 0:
+                    dpi_pct = int(round((raw_dpi / 96.0) * 100.0))
+        except Exception:
+            dpi_pct = 100
+        yolo_dev = "GPU" if self.detector.using_cuda else "CPU"
+        qa_sum = self.guard.qa_engine_summary() if hasattr(self.guard, "qa_engine_summary") else "—"
+        return f"YOLO {yolo_dev} • {qa_sum} • DPI %{dpi_pct}"
+
     def clear_debug_events(self) -> None:
         with self._dbg_lock:
             self._dbg_events.clear()
@@ -616,18 +630,6 @@ class BotEngine:
             else:
                 stones_s = "Görüşte yok"
 
-            try:
-                dpi_pct = 100
-                if self.target_hwnd is not None:
-                    raw_dpi = int(ctypes.windll.user32.GetDpiForWindow(int(self.target_hwnd)))
-                    if raw_dpi > 0:
-                        dpi_pct = int(round((raw_dpi / 96.0) * 100.0))
-            except Exception:
-                dpi_pct = 100
-            yolo_dev = "GPU" if self.detector.using_cuda else "CPU"
-            qa_sum = self.guard.qa_engine_summary() if hasattr(self.guard, "qa_engine_summary") else "—"
-            sys_s = f"YOLO {yolo_dev} • {qa_sum} • DPI %{dpi_pct}"
-
             dbg_info = {
                 "phase": phase,
                 "fps_gpu": fps_gpu,
@@ -638,7 +640,7 @@ class BotEngine:
                 "stones": stones_s,
                 "vitals": self.stats.stones_text_per_min(),
                 "bot_count": self.stats.bot_count_text(),
-                "system": sys_s,
+                "system": self.get_system_summary(),
             }
             now_dbg = time.time()
             with self._dbg_lock:

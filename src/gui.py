@@ -1163,8 +1163,16 @@ class AppGUI:
         ):
             self.dbg_text.tag_configure(tag_name, foreground=fg_col)
 
+        if "phase" in self._dbg_vars:
+            self._dbg_vars["phase"].set(
+                "Hazır" if self.engine.mode == "IDLE" else self.engine.sub_state
+            )
+        if "vitals" in self._dbg_vars:
+            self._dbg_vars["vitals"].set(self.engine.stats.stones_text_per_min())
         if "bot_count" in self._dbg_vars:
             self._dbg_vars["bot_count"].set(self.engine.stats.bot_count_text())
+        if "system" in self._dbg_vars:
+            self._dbg_vars["system"].set(self.engine.get_system_summary())
         with self.engine._dbg_lock:
             existing = list(self.engine._dbg_events[-80:])
         existing_bot = self.engine.get_bot_debug_events()
@@ -2183,12 +2191,16 @@ class AppGUI:
             elif self._last_banner_key and self._last_banner_key[0] == "QA_SOLVING":
                 self._update_banner(self.engine.mode, self.engine.sub_state)
 
-        # Keep Bot Control Log & Bot Counter live even while QA is mid-solve
+        # Keep Bot Control Log, Bot Counter & System summary live even while idle/QA
         if self._dbg_win is not None and self._dbg_win.winfo_exists():
             if "bot_count" in self._dbg_vars:
                 bc_txt = self.engine.stats.bot_count_text()
                 if self._dbg_vars["bot_count"].get() != bc_txt:
                     self._dbg_vars["bot_count"].set(bc_txt)
+            if "system" in self._dbg_vars:
+                sys_txt = self.engine.get_system_summary()
+                if self._dbg_vars["system"].get() != sys_txt:
+                    self._dbg_vars["system"].set(sys_txt)
             live_bot_ev = self.engine.get_bot_debug_events()
             if live_bot_ev != self._last_rendered_dbg_bot_events:
                 self._write_bot_debug_events(live_bot_ev)

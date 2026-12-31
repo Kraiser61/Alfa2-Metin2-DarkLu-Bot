@@ -1,9 +1,9 @@
 {
-    "version":  "4.1.5",
+    "version":  "4.1.6",
     "repo":  "Kraiser61/Alfa2-Metin2-DarkLu-Bot",
     "version_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/latest/download/version.json",
-    "zip_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/download/v4.1.5/darklu_patch_v4.1.5.zip",
-    "sha256":  "7D80D45C3D482D269B99FEB33EC114809DECAFCB7A084E53B5F7B986D0DAB656",
+    "zip_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/download/v4.1.6/darklu_patch_v4.1.6.zip",
+    "sha256":  "9DE54B05ECBB555D3D26912B2B8197076EAAFA6B4EACC24D342E1767A44E1A1E",
     "deps_changed":  true,
-    "notes":  "Tani Kaydet butonuna kaydetme konumu ve dosya adi secme penceresi eklendi (varsayilan olarak Masaustu acilir). GPU duzeltmesi (onnxruntime-gpu==1.24.4) de dahil edildi."
+    "notes":  "Canli Debugger acilir acilmaz botu baslatmadan sifir yukle Sistem (YOLO GPU/CPU, OCR, DPI), Durum, Kirilan ve Bot Sayaci degerlerini gosterir. onnxruntime-gpu==1.24.4 (CUDA 12) duzeltmesi korunur."
 }
