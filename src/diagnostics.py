@@ -193,9 +193,15 @@ def collect_diagnostics_text(target_hwnd: int | None = None) -> str:
     return "\n".join(lines) + "\n"
 
 
+def save_diagnostics_to_path(out_path: Path | str, target_hwnd: int | None = None) -> Path:
+    """Write diagnostic report to the user-selected file path."""
+    dest = Path(out_path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    report = collect_diagnostics_text(target_hwnd=target_hwnd)
+    dest.write_text(report, encoding="utf-8")
+    return dest
+
+
 def save_diagnostics_to_desktop(target_hwnd: int | None = None, filename: str = "DarkLu_Tani.txt") -> Path:
     """Write diagnostic report directly to the active Windows Desktop."""
-    out_path = get_real_desktop_dir() / filename
-    report = collect_diagnostics_text(target_hwnd=target_hwnd)
-    out_path.write_text(report, encoding="utf-8")
-    return out_path
+    return save_diagnostics_to_path(get_real_desktop_dir() / filename, target_hwnd=target_hwnd)

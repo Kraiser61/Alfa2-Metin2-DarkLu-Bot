@@ -7,7 +7,7 @@ import queue
 import threading
 import tkinter as tk
 from tkinter import font as tkfont
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 from typing import Optional
 
 import cv2
@@ -1789,6 +1789,20 @@ class AppGUI:
             pass
 
     def _on_save_diagnostics(self) -> None:
+        from .diagnostics import get_real_desktop_dir, save_diagnostics_to_path
+
+        parent_win = self._dbg_win if (self._dbg_win is not None and self._dbg_win.winfo_exists()) else self.root
+        chosen = filedialog.asksaveasfilename(
+            parent=parent_win,
+            title="Tanı Raporunu Kaydet",
+            initialdir=str(get_real_desktop_dir()),
+            initialfile="DarkLu_Tani.txt",
+            defaultextension=".txt",
+            filetypes=[("Metin Dosyası", "*.txt"), ("Tüm Dosyalar", "*.*")],
+        )
+        if not chosen:
+            return
+
         btn = getattr(self, "_btn_save_diag", None)
         if btn is not None:
             btn.set_style("subtle", text="Kaydediliyor...", state=tk.DISABLED)
@@ -1796,8 +1810,7 @@ class AppGUI:
 
         def _worker() -> None:
             try:
-                from .diagnostics import save_diagnostics_to_desktop
-                out_path = save_diagnostics_to_desktop(target_hwnd=target_hwnd)
+                out_path = save_diagnostics_to_path(chosen, target_hwnd=target_hwnd)
                 err = None
             except Exception as exc:
                 out_path = None
@@ -1806,14 +1819,14 @@ class AppGUI:
             def _done() -> None:
                 if btn is not None and btn.winfo_exists():
                     btn.set_style("crimson", text="Tanı Kaydet", state=tk.NORMAL)
-                parent_win = self._dbg_win if (self._dbg_win is not None and self._dbg_win.winfo_exists()) else self.root
+                p_win = self._dbg_win if (self._dbg_win is not None and self._dbg_win.winfo_exists()) else self.root
                 if err:
-                    messagebox.showerror("Tanı Kaydet", f"Tanı dosyası oluşturulamadı:\n{err}", parent=parent_win)
+                    messagebox.showerror("Tanı Kaydet", f"Tanı dosyası oluşturulamadı:\n{err}", parent=p_win)
                 else:
                     messagebox.showinfo(
                         "Tanı Kaydet",
-                        f"Sistem ve GPU tanı raporu masaüstüne kaydedildi:\n\n{out_path}\n\nBu dosyayı gönderebilirsiniz.",
-                        parent=parent_win,
+                        f"Sistem ve GPU tanı raporu kaydedildi:\n\n{out_path}\n\nBu dosyayı gönderebilirsiniz.",
+                        parent=p_win,
                     )
 
             try:
