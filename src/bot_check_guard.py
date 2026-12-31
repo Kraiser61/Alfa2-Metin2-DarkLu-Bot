@@ -52,7 +52,9 @@ try:
         solve_auto,
         _arrow_angle,
         _rotate_buttons,
+        classify_test_type,
         detect_undo_state,
+        extract_title,
         find_confirm_button,
         find_keypad,
         find_order_badges,
@@ -1194,29 +1196,38 @@ class BotCheckGuard:
                 self._emit_qa_event(f"Bot kontrol: {self._qa_type_label(ttype)} için hedef bulunamadı, tekrar deneniyor")
                 return False, "", f"QA {ttype}: tıklanacak öğe bulunamadı"
             if ttype == "sayi":
-                if len(result.click_order) != 4:
+                digit_labels = [str(d.label) for d in result.click_order]
+                if len(digit_labels) != 4:
                     self._emit_qa_event(
-                        f"Bot kontrol: Sayı sıralamada {len(result.click_order)}/4 rakam bulundu, tekrar okunuyor"
+                        f"Bot kontrol: Sayı sıralamada {len(digit_labels)}/4 rakam bulundu, tekrar okunuyor"
                     )
-                    return False, "", f"QA sayi: 4 yerine {len(result.click_order)} rakam bulundu"
-                labels = ", ".join(str(d.label) for d in result.click_order)
+                    return False, "", f"QA sayi: 4 yerine {len(digit_labels)} rakam bulundu"
+                if len(set(digit_labels)) != 4:
+                    self._emit_qa_event(
+                        f"Bot kontrol: Sayı sıralamada tekrar eden rakam var ({', '.join(digit_labels)}), tekrar okunuyor"
+                    )
+                    return False, "", f"QA sayi: 4 farklı rakam kuralına aykırı ({digit_labels})"
+                labels = ", ".join(digit_labels)
                 self._emit_qa_event(f"Bot kontrol: 4 rakama sırayla tıklanıyor ({labels})")
                 clicked = self._qa_click_targets(mouse, result.click_order, ox, oy, box, inv_scale=inv_scale)
-                # 'Onay' / 'Tamam' butonu varsa tıkla (Geri al'a ASLA tıklanmaz)
+                # Yalnızca yeni bir tuş takımlı teste GEÇİLMEDİYSE ve aynı 'sayi' modalında
+                # gerçekten bir 'Onay' butonu varsa tıkla (yeni testin 'Tamam'ına ASLA basma!).
                 time.sleep(0.25)
                 post_frame, post_origin = self._qa_snapshot(frame, hwnd)
                 post_box = self._qa_find_dialog_box(post_frame)
-                if post_box is not None:
+                if post_box is not None and (post_box[3] / float(max(1, post_box[2]))) < 1.12:
                     post_pil, post_inv = self._qa_crop_pil_norm(post_frame, post_box)
-                    cbtn = find_confirm_button(post_pil, engine)
-                    if cbtn is not None:
-                        mouse.click(
-                            clicked,
-                            int(post_origin[0] + post_box[0] + round(cbtn[0] * post_inv)),
-                            int(post_origin[1] + post_box[1] + round(cbtn[1] * post_inv)),
-                        )
-                        self._emit_qa_event("Bot kontrol: Onay butonuna basıldı")
-                return clicked == 4, "sıra=" + ",".join(str(d.label) for d in result.click_order), ""
+                    post_type = classify_test_type(extract_title(post_pil, engine))
+                    if post_type == "sayi":
+                        cbtn = find_confirm_button(post_pil, engine)
+                        if cbtn is not None:
+                            mouse.click(
+                                clicked,
+                                int(post_origin[0] + post_box[0] + round(cbtn[0] * post_inv)),
+                                int(post_origin[1] + post_box[1] + round(cbtn[1] * post_inv)),
+                            )
+                            self._emit_qa_event("Bot kontrol: Onay butonuna basıldı")
+                return clicked == 4, "sıra=" + ",".join(digit_labels), ""
             if ttype == "rakam_yaz":
                 digit_dets = [d for d in result.click_order if str(d.label).isdigit()]
                 tamam_dets = [d for d in result.click_order if str(d.label).lower() == "tamam"]

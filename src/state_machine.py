@@ -177,12 +177,14 @@ class BotEngine:
         self._alarm_auto_resume_sec: float = 3.0
         self._alarm_watch_interval_sec: float = 0.8
 
-        # Live Debugger state & event timeline
+        # Live Debugger state & event timeline (bot log retains last 3 hours)
         self._dbg_lock = threading.Lock()
         self._dbg_events: list[str] = []
         self._dbg_last_msg: str = ""
         self._dbg_last_msg_ts: float = 0.0
+        self._dbg_bot_retention_sec: float = 3.0 * 3600.0
         self._dbg_bot_events: list[str] = []
+        self._dbg_bot_event_ts: list[float] = []
         self._dbg_bot_last_msg: str = ""
         self._dbg_bot_last_msg_ts: float = 0.0
         self._dbg_last_ocr: str = "—"
@@ -265,8 +267,30 @@ class BotEngine:
             if len(self._dbg_events) > 150:
                 self._dbg_events = self._dbg_events[-150:]
 
+    def _prune_bot_events_locked(self, now: float) -> None:
+        cutoff = now - self._dbg_bot_retention_sec
+        drop = 0
+        ts_list = self._dbg_bot_event_ts
+        n = len(ts_list)
+        while drop < n and ts_list[drop] < cutoff:
+            drop += 1
+        if drop > 0:
+            del self._dbg_bot_events[:drop]
+            del self._dbg_bot_event_ts[:drop]
+        if len(self._dbg_bot_events) > 5000:
+            excess = len(self._dbg_bot_events) - 5000
+            del self._dbg_bot_events[:excess]
+            del self._dbg_bot_event_ts[:excess]
+
+    def get_bot_debug_events(self) -> list[str]:
+        """Return bot-control log entries from the last 3 hours (pruning older ones)."""
+        now = time.time()
+        with self._dbg_lock:
+            self._prune_bot_events_locked(now)
+            return list(self._dbg_bot_events)
+
     def _dbg_bot(self, msg: str) -> None:
-        """Append a clean timestamped Turkish bot-check/QA event line to the dedicated Debugger bot log."""
+        """Append a clean timestamped Turkish bot-check/QA event line (retained for 3 hours)."""
         now = time.time()
         with self._dbg_lock:
             if msg == self._dbg_bot_last_msg and (now - self._dbg_bot_last_msg_ts) < 1.5:
@@ -275,8 +299,8 @@ class BotEngine:
             self._dbg_bot_last_msg_ts = now
             stamp = datetime.now().strftime("%H:%M:%S")
             self._dbg_bot_events.append(f"[{stamp}] {msg}")
-            if len(self._dbg_bot_events) > 150:
-                self._dbg_bot_events = self._dbg_bot_events[-150:]
+            self._dbg_bot_event_ts.append(now)
+            self._prune_bot_events_locked(now)
 
     def _on_qa_solved(self, _ttype: str, _attempts: int) -> None:
         """Increment total and solved bot-control counters whenever QA solves a check automatically."""
@@ -289,6 +313,7 @@ class BotEngine:
             self._dbg_events.clear()
             self._dbg_last_msg = ""
             self._dbg_bot_events.clear()
+            self._dbg_bot_event_ts.clear()
             self._dbg_bot_last_msg = ""
 
     def _is_game_center_visible(self, captured: CapturedFrame) -> bool:
@@ -600,9 +625,11 @@ class BotEngine:
                 "vitals": self.stats.stones_text_per_min(),
                 "bot_count": self.stats.bot_count_text(),
             }
+            now_dbg = time.time()
             with self._dbg_lock:
+                self._prune_bot_events_locked(now_dbg)
                 dbg_ev = list(self._dbg_events[-80:])
-                dbg_bot_ev = list(self._dbg_bot_events[-80:])
+                dbg_bot_ev = list(self._dbg_bot_events)
         else:
             dbg_info = {}
             dbg_ev = []
@@ -909,16 +936,18 @@ class BotEngine:
                     return
                 self._brake_retries = 0
 
-                # Fresh stationary frame confirmation for <0.72 confidence or moving camera
-                # (Already-verified stationary score>=0.72 Metins skip redundant 120ms + 3x/6x YOLO pass!)
+                # Fresh frame re-lock before clicking: eliminates stale AsyncFrameGrabber coords
+                # when character/camera just stopped or on nearby big Metins (height >= 55px)!
                 click_cap = captured
-                if chosen.score < 0.72 or world_scrolling:
-                    time.sleep(0.12)
+                need_fresh = chosen.score < 0.72 or world_scrolling or chosen.height >= 55
+                if need_fresh and hwnd is not None:
+                    if world_scrolling or chosen.score < 0.72:
+                        time.sleep(0.10)
                     cap2 = self.capture.capture(hwnd)
                     if cap2 is not None:
                         cand_conf = max(0.27, self.config.confidence_threshold - 0.05)
                         dets2 = self.detector.detect(cap2.bgr, conf_thresh=cand_conf)
-                        tol = max(36, int(chosen.width * 0.85))
+                        tol = max(42, int(chosen.width * 0.90))
                         matches = [
                             d2
                             for d2 in dets2
@@ -982,7 +1011,13 @@ class BotEngine:
                 self._click_dist_px = math.hypot(chosen.center[0] - cx_screen, chosen.center[1] - cy_screen)
                 self.sub_state = f"Metine tıklanıyor (~{int(round(est.dist_3d))}m)"
                 self._dbg(f"Metin seçildi (~{int(round(est.dist_3d))}m)")
-                if not self._safe_frame_click(click_cap, *chosen.click_point, jitter_px=2, clicks=2, fast=True):
+                if hasattr(self.input, "key_up"):
+                    for k in ("w", "q", "e"):
+                        try:
+                            self.input.key_up(k)
+                        except Exception:
+                            pass
+                if not self._safe_frame_click(click_cap, *chosen.click_point, jitter_px=1, clicks=2, fast=True):
                     if self.guard.triggered or self.mode == "PAUSED_ALARM":
                         return
                     self.detector.add_blacklist_spot(*chosen.center, duration_sec=30.0)
@@ -1247,8 +1282,8 @@ class BotEngine:
                             )
                             return
 
-                    # Gentle melee re-click while idle: 1st at 3.5s, 2nd rescue at 9.5s (respects blacklists!)
-                    reclick_threshold = 3.5 if self._reclick_count == 0 else 9.5
+                    # Gentle melee re-click while idle: 1st at 2.5s, 2nd rescue at 8.5s (respects blacklists!)
+                    reclick_threshold = 2.5 if self._reclick_count == 0 else 8.5
                     reclick_due = (
                         not center_combat_active
                         and not world_scrolling

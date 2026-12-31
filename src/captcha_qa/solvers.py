@@ -137,10 +137,12 @@ def classify_test_type(instruction: str) -> str:
     ise sayi tipine düşer.
     """
     t = fold(instruction)
-    # mağaza / çevrimdışı ekranları ve DarkLu arayüzü bot kontrol testi değildir
+    # mağaza / çevrimdışı ekranları, oyun içi paneller ve DarkLu arayüzü bot kontrol testi değildir
     if any(k in t for k in ("magaza", "cevrimdisi", "cevrim disi", "kalan sure",
                             "bakiye", "deposu", "isinlan", "oyun penceresi",
-                            "metin tasi modu")):
+                            "metin tasi modu", "tarifler", "uretim", "simya",
+                            "lonca", "beceri", "karakter", "envanter",
+                            "arkadas", "secenekler")):
         return "test_degil"
     if "fark" in t and ("esya" in t or "olan" in t):
         return "farkli"
@@ -537,7 +539,7 @@ def _template_best(glyph_mask) -> tuple[str, float]:
     return best, scores[best]
 
 
-def _classify_glyph(pil_img, box, glyph_mask, engine) -> tuple[str, str, float]:
+def _classify_glyph(pil_img, box, glyph_mask, engine, return_alts: bool = False):
     """Tek glifi büyütüp OCR ile rakam/harf olarak sınıflandırır.
 
     glyph_mask: kutu içindeki saf glif pikselleri (255 = glif).
@@ -550,7 +552,8 @@ def _classify_glyph(pil_img, box, glyph_mask, engine) -> tuple[str, str, float]:
          bilinen karıştırma çiftine (ör. 2/Z) karşı sınanır.
       4) Hiç okunamazsa şablonun en iyi tahmini alınır.
 
-    Döndürür: (etiket, tür, güven); tür: number | letter | none
+    Döndürür: (etiket, tür, güven) — veya return_alts=True ise
+    (etiket, tür, güven, alternatif_rakam_adayları).
     """
     import cv2
     import numpy as np
@@ -635,6 +638,17 @@ def _classify_glyph(pil_img, box, glyph_mask, engine) -> tuple[str, str, float]:
                     best = cand
         return best
 
+    def _pack(lbl: str, knd: str, cnf: float):
+        if not return_alts:
+            return (lbl, knd, cnf)
+        alt_map: dict[str, float] = {}
+        for c_lbl, c_knd, c_cnf in all_cands:
+            if c_knd == "number" and c_lbl.isdigit() and len(c_lbl) == 1 and c_lbl != lbl:
+                if c_cnf > alt_map.get(c_lbl, -1.0):
+                    alt_map[c_lbl] = float(c_cnf)
+        alts = sorted(alt_map.items(), key=lambda t: t[1], reverse=True)
+        return (lbl, knd, cnf, alts)
+
     best = run(["yumuşak"])
     if best[2] < 0.96:
         better = run(["konturlu", "sert"])
@@ -661,15 +675,15 @@ def _classify_glyph(pil_img, box, glyph_mask, engine) -> tuple[str, str, float]:
             scores = _template_scores(glyph_mask, (best[0], rival))
             if scores.get(rival, 0.0) > scores.get(best[0], 0.0) + 0.12:
                 kind = "letter" if rival.isalpha() else "number"
-                return (rival, kind, best[2])
+                return _pack(rival, kind, best[2])
 
     # --- hiç okunamadı: şablonun en iyi tahmini ---
     if best[1] == "none":
         ch, sc = _template_best(glyph_mask)
         if ch.isdigit():
-            return (ch, "number", sc)
-        return (ch, "letter", sc)
-    return best
+            return _pack(ch, "number", sc)
+        return _pack(ch, "letter", sc)
+    return _pack(best[0], best[1], best[2])
 
 
 # ---------- test tipi 1: sayı sıralama ----------
@@ -690,19 +704,21 @@ def _digit_vs_letter_margin(glyph_mask, predicted_digit: str) -> float:
 def solve_numbers(pil_img, engine) -> SolveResult:
     """Dağınık rakamları bulur, küçükten büyüğe tıklama sırası üretir.
 
-    Alfa2 kuralı: 'Rakamlara küçükten büyüğe tıkla' testinde her zaman
-    4 rakam + 3 dikkat dağıtıcı harf bulunur. 4'ten fazla rakam adayı
-    okunursa (ör. eğik Y->4, Z->6), güven + şablon ayırt etme skoru en
-    düşük adaylar harf olarak elenir ve en güçlü 4 rakam sıralanır.
+    Alfa2 kuralları:
+      - 'Rakamlara küçükten büyüğe tıkla' testinde her zaman 4 rakam + 3 harf vardır.
+      - Bu 4 rakamın tamamı birbirinden FARKLI olmak zorundadır.
+      - 4'ten fazla rakam adayı okunursa veya tekrar eden rakam varsa, güven +
+        şablon ayırt etme skoru en güçlü benzersiz adaylar tutulur; zayıf tekrar
+        eden aday güçlü bir farklı alternatif rakamla çözülemiyorsa elenir.
     """
     import time
 
     started = time.perf_counter()
     result = SolveResult(test_type="sayi")
 
-    raw_items: list[tuple[Detection, object]] = []
+    raw_items: list[tuple[Detection, object, list[tuple[str, float]]]] = []
     for box, glyph_mask in _glyph_crops(pil_img):
-        label, kind, conf = _classify_glyph(pil_img, box, glyph_mask, engine)
+        label, kind, conf, alts = _classify_glyph(pil_img, box, glyph_mask, engine, return_alts=True)
         if kind == "none":
             continue
         x, y, w, h = box
@@ -713,27 +729,62 @@ def solve_numbers(pil_img, engine) -> SolveResult:
             confidence=conf,
             kind=kind,
         )
-        raw_items.append((det, glyph_mask))
+        raw_items.append((det, glyph_mask, alts))
 
-    digits_pair = [(d, gm) for d, gm in raw_items if d.kind == "number"]
-    letters = [d for d, _gm in raw_items if d.kind == "letter"]
+    digits_triple = [(d, gm, alts) for d, gm, alts in raw_items if d.kind == "number"]
+    letters = [d for d, _gm, _alts in raw_items if d.kind == "letter"]
 
-    # Kesin kural: her zaman 4 rakam + 3 harf
+    # Kesin kural: 4 rakamın hepsi birbirinden FARKLI olmalıdır
     pruned: list[Detection] = []
-    if len(digits_pair) > 4:
+    dedup_fixes: list[str] = []
+    has_dup = len({d.label for d, _gm, _alts in digits_triple}) < len(digits_triple)
+    if len(digits_triple) > 4 or has_dup:
         scored = []
-        for d, gm in digits_pair:
+        for d, gm, alts in digits_triple:
             margin = _digit_vs_letter_margin(gm, d.label)
             rank = float(d.confidence) + 0.35 * margin
-            scored.append((rank, margin, d))
+            scored.append((rank, d, gm, alts))
         scored.sort(key=lambda t: t[0], reverse=True)
-        digits = [t[2] for t in scored[:4]]
-        pruned = [t[2] for t in scored[4:]]
-        for pd in pruned:
-            pd.kind = "letter"
-            letters.append(pd)
+
+        kept: list[Detection] = []
+        used_labels: set[str] = set()
+        deferred_dups: list[tuple[float, Detection, object, list[tuple[str, float]]]] = []
+        for rank, d, gm, alts in scored:
+            if d.label not in used_labels and len(kept) < 4:
+                kept.append(d)
+                used_labels.add(d.label)
+            elif d.label in used_labels:
+                deferred_dups.append((rank, d, gm, alts))
+            else:
+                d.kind = "letter"
+                pruned.append(d)
+                letters.append(d)
+
+        # Tekrar eden zayıf aday(lar) için güçlü farklı alternatif rakam varsa kurtar
+        for _rank, d, _gm, alts in deferred_dups:
+            if len(kept) >= 4:
+                d.kind = "letter"
+                pruned.append(d)
+                letters.append(d)
+                continue
+            alt_hit = next(
+                ((al, ac) for al, ac in alts if al not in used_labels and ac >= 0.55),
+                None,
+            )
+            if alt_hit is not None:
+                old_lbl = d.label
+                d.label = alt_hit[0]
+                d.confidence = alt_hit[1]
+                kept.append(d)
+                used_labels.add(d.label)
+                dedup_fixes.append(f"{old_lbl}->{d.label}({d.confidence:.2f})")
+            else:
+                d.kind = "letter"
+                pruned.append(d)
+                letters.append(d)
+        digits = kept
     else:
-        digits = [d for d, _gm in digits_pair]
+        digits = [d for d, _gm, _alts in digits_triple]
 
     # rakamlar küçükten büyüğe; eşit değerlerde soldan sağa
     digits.sort(key=lambda d: (int(d.label), d.center[0]))
@@ -741,9 +792,11 @@ def solve_numbers(pil_img, engine) -> SolveResult:
 
     result.detections = digits + letters
     result.click_order = digits
+    if dedup_fixes:
+        result.notes.append("tekrar eden rakam düzeltildi: " + ", ".join(dedup_fixes))
     if pruned:
         result.notes.append(
-            "4 rakam kuralı gereği elendi: "
+            "4 farklı rakam kuralı gereği elendi: "
             + ", ".join(f"{d.label}({d.confidence:.2f})" for d in pruned)
         )
     if letters:
@@ -753,6 +806,8 @@ def solve_numbers(pil_img, engine) -> SolveResult:
         )
     if len(digits) != 4:
         result.notes.append(f"eksik/uyumsuz rakam sayısı: {len(digits)}/4")
+    elif len({d.label for d in digits}) != 4:
+        result.notes.append("tekrar eden rakam algılandı; 4 farklı rakam bekleniyor")
     result.elapsed_ms = int((time.perf_counter() - started) * 1000)
     return result
 

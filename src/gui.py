@@ -1026,7 +1026,7 @@ class AppGUI:
 
         tk.Label(
             dbg_col,
-            text="BOT KONTROL GÜNLÜĞÜ",
+            text="BOT KONTROL GÜNLÜĞÜ (Son 3 Saat)",
             bg=BG_CARD,
             fg="#FCD34D",
             font=(self._ui_font, 8, "bold"),
@@ -1120,7 +1120,7 @@ class AppGUI:
             self._dbg_vars["bot_count"].set(self.engine.stats.bot_count_text())
         with self.engine._dbg_lock:
             existing = list(self.engine._dbg_events[-80:])
-            existing_bot = list(self.engine._dbg_bot_events[-80:])
+        existing_bot = self.engine.get_bot_debug_events()
         if existing_bot:
             self._write_bot_debug_events(existing_bot)
         if existing:
@@ -2116,8 +2116,7 @@ class AppGUI:
                 bc_txt = self.engine.stats.bot_count_text()
                 if self._dbg_vars["bot_count"].get() != bc_txt:
                     self._dbg_vars["bot_count"].set(bc_txt)
-            with self.engine._dbg_lock:
-                live_bot_ev = list(self.engine._dbg_bot_events[-80:])
+            live_bot_ev = self.engine.get_bot_debug_events()
             if live_bot_ev != self._last_rendered_dbg_bot_events:
                 self._write_bot_debug_events(live_bot_ev)
 

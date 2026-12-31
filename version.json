@@ -1,9 +1,9 @@
 {
-    "version":  "4.0.14",
+    "version":  "4.0.15",
     "repo":  "Kraiser61/Alfa2-Metin2-DarkLu-Bot",
     "version_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/latest/download/version.json",
-    "zip_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/download/v4.0.14/darklu_patch_v4.0.14.zip",
-    "sha256":  "1660D88303FF2E7B8C0689A1E23FB45522C60CED5C9E0F356A3E3D51E6C3E35D",
+    "zip_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/download/v4.0.15/darklu_patch_v4.0.15.zip",
+    "sha256":  "6F3B693109F6491AE7BAEAAAD6E07FF509800CDFD99BC6E00953404C8A8A7746",
     "deps_changed":  false,
-    "notes":  "QA kesin kurallar: sayi (her zaman 4 rakam + 3 harf; Y/Z benzeri dusuk guvenli harf adaylarini eleme + Onay butonu destegi), sayma (sag-ust referans esyada camgobegi/mavi/koyu coklu gecis + sayarken renk filtresi uyumu), rakam_yaz (tam 5 hane zorunlulugu + Sil ile temizleme/dogrulama), farkli (9 esya hedefiyle esik taramasi + medyan/ortalama skor). cevir: sutun kilitli buton tespiti, hizli donus ve ters yonde otomatik kisa yol duzeltmesi. Alarm ekran goruntusu artik eski ilk kare yerine gercek basarisiz son kareyi kaydeder."
+    "notes":  "QA: sayi (4 farkli rakam zorunlulugu + tekrar eden rakamda alternatif duzeltme/engelleme), yeni teste gecildiginde yanlis Onay/Tamam tiklamasini engelleme, Tarifler ve oyun ici UI pencerelerini test_degil olarak dislama. Debugger: Bot Kontrol Gunlugu son 3 saate kadar silmeden tutar. Farm: yakin Metinde taze kare yeniden kilitleme, w/q/e birakma, jitter=1 ve hizli tekrar tiklama (2.5sn)."
 }
