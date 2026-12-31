@@ -1,9 +1,9 @@
 {
-    "version":  "4.0.15",
+    "version":  "4.1.0",
     "repo":  "Kraiser61/Alfa2-Metin2-DarkLu-Bot",
     "version_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/latest/download/version.json",
-    "zip_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/download/v4.0.15/darklu_patch_v4.0.15.zip",
-    "sha256":  "6F3B693109F6491AE7BAEAAAD6E07FF509800CDFD99BC6E00953404C8A8A7746",
+    "zip_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/download/v4.1.0/darklu_patch_v4.1.0.zip",
+    "sha256":  "EE6AA8F35A3855419E7674B4BBDCF68CAF1FCABF2FF854CB750C374D27D3ADFD",
     "deps_changed":  false,
-    "notes":  "QA: sayi (4 farkli rakam zorunlulugu + tekrar eden rakamda alternatif duzeltme/engelleme), yeni teste gecildiginde yanlis Onay/Tamam tiklamasini engelleme, Tarifler ve oyun ici UI pencerelerini test_degil olarak dislama. Debugger: Bot Kontrol Gunlugu son 3 saate kadar silmeden tutar. Farm: yakin Metinde taze kare yeniden kilitleme, w/q/e birakma, jitter=1 ve hizli tekrar tiklama (2.5sn)."
+    "notes":  "Arayuz: Metin2 koyu kizil-altin yeni tasarim (girintili/pahli paneller, ice gomulen 3B butonlar, sag panel kontrol duzeni, Onizleme ismi, Alarm Sesi tiki ve Farkettim/Sustur butonu, yenilenen Debugger ve Guncelleme pencereleri). Performans: RapidOCR CUDA GPU hizlandirmasi (CPU yedekli), rozetsizken gereksiz Geri al OCR atlama, find_modal_box on eleme, TargetPanelTracker tek olcek onbellegi ve MinimapCoordReader satir onbellegi."
 }

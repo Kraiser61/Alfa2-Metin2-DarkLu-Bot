@@ -65,10 +65,17 @@ def find_modal_box(frame_bgr):
     if y_b - y_a < 130 or x_b - x_a < 180:
         return None
 
-    # ROI'yi önce kırp (hızlı Sobel)
+    # ROI'yi önce kırp (hızlı Sobel; gy yalnızca yeterli dikey kenar bulunduğunda tembel hesaplanır)
     sub_gray = cv2.cvtColor(frame_bgr[y_a:y_b, x_a:x_b], cv2.COLOR_BGR2GRAY)
     gx = np.abs(cv2.Sobel(sub_gray, cv2.CV_16S, 1, 0, ksize=3))
-    gy = np.abs(cv2.Sobel(sub_gray, cv2.CV_16S, 0, 1, ksize=3))
+    gy_cache: dict[str, "np.ndarray"] = {}
+
+    def _get_gy():
+        g = gy_cache.get("gy")
+        if g is None:
+            g = np.abs(cv2.Sobel(sub_gray, cv2.CV_16S, 0, 1, ksize=3))
+            gy_cache["gy"] = g
+        return g
 
     def _longest_run_cols(mask_u8, min_len: int):
         """OpenCV C++ 1D erode ile en uzun kesintisiz dikey 1 koşusu >= min_len olan sütunları bulur."""
@@ -76,25 +83,31 @@ def find_modal_box(frame_bgr):
             return [int(c) for c in np.flatnonzero(mask_u8.any(axis=0))]
         if mask_u8.shape[0] < min_len:
             return []
+        cand_cols = np.flatnonzero(mask_u8.sum(axis=0) >= min_len)
+        if cand_cols.size == 0:
+            return []
         eroded = cv2.erode(
-            mask_u8,
+            mask_u8[:, cand_cols],
             np.ones((min_len, 1), dtype=np.uint8),
             borderType=cv2.BORDER_CONSTANT,
             borderValue=0,
         )
-        return [int(c) for c in np.flatnonzero(eroded.any(axis=0))]
+        return [int(cand_cols[c]) for c in np.flatnonzero(eroded.any(axis=0))]
 
     def _longest_run_rows(mask_u8, min_len: int):
         """OpenCV C++ 1D erode + kesin uzunluk hesabıyla satır koşularını bulur."""
         if mask_u8.shape[1] < min_len or min_len < 1:
             return 0, []
+        cand_rows = np.flatnonzero(mask_u8.sum(axis=1) >= min_len)
+        if cand_rows.size == 0:
+            return 0, []
         eroded = cv2.erode(
-            mask_u8,
+            mask_u8[cand_rows, :],
             np.ones((1, min_len), dtype=np.uint8),
             borderType=cv2.BORDER_CONSTANT,
             borderValue=0,
         )
-        hits = [int(r) for r in np.flatnonzero(eroded.any(axis=1))]
+        hits = [int(cand_rows[r]) for r in np.flatnonzero(eroded.any(axis=1))]
         if not hits:
             return 0, []
         max_len = min_len
@@ -146,6 +159,7 @@ def find_modal_box(frame_bgr):
             clusters.sort(key=lambda cl: int(vmask[:, cl[0] : cl[-1] + 1].sum()), reverse=True)
             clusters = sorted(clusters[:10], key=lambda cl: cl[0])
 
+        gy_bin = (_get_gy() > gy_thr).astype(np.uint8)
         best_cand = None  # (score, x0, y0, x1, y1)
         for ci in range(len(clusters)):
             lx = clusters[ci][0]
@@ -158,7 +172,7 @@ def find_modal_box(frame_bgr):
                     continue
 
                 # --- Birincil: Yatay çerçeve çizgilerinden doğrudan üst/alt tespit (Kızıl Orman koyu zemin bağışık!) ---
-                hmask = (gy[:, lx:rx] > gy_thr).astype(np.uint8)
+                hmask = gy_bin[:, lx:rx]
                 min_h_line = max(20, int(0.66 * bw))
                 _, h_rows = _longest_run_rows(hmask, min_h_line)
 

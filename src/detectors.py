@@ -1121,6 +1121,8 @@ class TargetPanelTracker:
                     )
                     self._scaled_ix_tmpls.append((scale, sw, sh, tmpl_ix))
         self._ix_scale: float = 1.0
+        self._ix_scan_counter: int = 0
+        self._ix_last_shape: tuple[int, int] = (0, 0)
         self._pct_reader = TargetHpPctReader()
         self._lock = threading.RLock()
         self.reset()
@@ -1190,10 +1192,19 @@ class TargetPanelTracker:
             return 0.0, 0, 0
         band_g = cv2.cvtColor(frame_bgr[sy1:sy2, sx1:sx2], cv2.COLOR_BGR2GRAY)
 
-        # Önce son eşleşen ölçeği dene (%100 DPI'da sıfır ek maliyet)
+        # Önce son eşleşen ölçeği dene (%100 DPI'da tek ölçek ~2ms; 6 karede bir tam ölçek taraması)
         ordered = sorted(self._scaled_ix_tmpls, key=lambda item: 0 if abs(item[0] - self._ix_scale) < 0.02 else 1)
+        single_scale_only = False
+        if search_rect is None:
+            if (h, w) != self._ix_last_shape:
+                self._ix_last_shape = (h, w)
+                self._ix_scan_counter = 0
+            if self._ix_scan_counter > 0 and (self._ix_scan_counter % 6) != 0:
+                single_scale_only = True
+            self._ix_scan_counter += 1
+
         best_val, best_x, best_y, best_s = 0.0, 0, 0, self._ix_scale
-        for sc, tw, th, tmpl in ordered:
+        for idx_s, (sc, tw, th, tmpl) in enumerate(ordered):
             if bw_s < tw or bh_s < th:
                 continue
             res = cv2.matchTemplate(band_g, tmpl, cv2.TM_CCOEFF_NORMED)
@@ -1205,6 +1216,8 @@ class TargetPanelTracker:
                 best_y = sy1 + int(max_loc[1])
                 best_s = sc
             if val >= 0.68:
+                break
+            if single_scale_only and idx_s == 0 and val < 0.48:
                 break
         if best_val >= 0.52:
             self._ix_scale = best_s

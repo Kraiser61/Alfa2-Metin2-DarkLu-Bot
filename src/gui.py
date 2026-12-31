@@ -1,4 +1,4 @@
-"""Modern Native-Style Dark Graphite Tkinter UI for Alfa2 Vision Assistant."""
+"""Metin2-Inspired Forged Obsidian-Iron, Imperial Crimson & Antique Gold Tkinter UI for DarkLu."""
 from __future__ import annotations
 
 import ctypes
@@ -16,6 +16,48 @@ from PIL import Image, ImageTk
 from .config import AppConfig, MAP_PROFILE_LABELS, TEMPLATES_DIR, models_for_map_profile
 from .input_controller import has_modifier_pressed, is_key_pressed
 from .state_machine import BotEngine, EngineSnapshot
+from .ui_widgets import (
+    BG_APP,
+    BG_CARD,
+    BG_CONTROL,
+    BG_CONTROL_ACT,
+    BG_CONTROL_HOV,
+    BG_INSET,
+    BG_PREVIEW,
+    BORDER_GOLD,
+    BORDER_GOLD_DIM,
+    BORDER_GOLD_HI,
+    BORDER_IRON,
+    BORDER_SUBTLE,
+    CRIMSON_BOT,
+    CRIMSON_TOP,
+    DOT_ALARM,
+    DOT_IDLE,
+    DOT_QA,
+    DOT_RUN,
+    DOT_WATCH,
+    PILL_ALARM_BG,
+    PILL_ALARM_FG,
+    PILL_IDLE_BG,
+    PILL_IDLE_FG,
+    PILL_QA_BG,
+    PILL_QA_FG,
+    PILL_RUN_BG,
+    PILL_RUN_FG,
+    PILL_WATCH_BG,
+    PILL_WATCH_FG,
+    SEG_TRACK_BG,
+    TEXT_GOLD,
+    TEXT_MUTED,
+    TEXT_PRIMARY,
+    TEXT_SECONDARY,
+    CraftButton,
+    CraftCheckbox,
+    CraftSegmentBar,
+    NotchedPanel,
+    make_ornate_divider,
+    make_section_header,
+)
 from .updater import (
     UpdateCheckResult,
     check_for_updates,
@@ -28,92 +70,49 @@ from .window_capture import WindowInfo, choose_best_window_index, is_window_fore
 _user32 = ctypes.windll.user32
 _GA_ROOT = 2
 
-# Refined Neutral Graphite / Obsidian Palette (modern Windows 11 desktop aesthetic)
-BG_APP = "#121316"          # Main window canvas
-BG_CARD = "#191B20"         # Elevated panel card
-BG_INSET = "#13151A"        # Inset / preview / table background
-BG_PREVIEW = "#0B0C0F"      # Video canvas background
-BG_CONTROL = "#23262E"      # Secondary button / combobox idle
-BG_CONTROL_HOV = "#2C303B"  # Secondary button hover
-BG_CONTROL_ACT = "#1D2027"  # Secondary button pressed
-BORDER_SUBTLE = "#262932"   # 1px hairline border
-BORDER_FOCUS = "#383D4A"    # Emphasized hairline border
-
-TEXT_PRIMARY = "#F3F4F6"    # Primary legible off-white
-TEXT_SECONDARY = "#A4AAB8"  # Readable secondary copy
-TEXT_MUTED = "#767C8B"      # Micro labels & hints
-
-# Restrained semantic accents (no harsh neon saturation)
-ACCENT_START = "#1F8A5B"
-ACCENT_START_HOV = "#259D68"
-ACCENT_START_ACT = "#19724B"
-
-ACCENT_STOP = "#BD3B3B"
-ACCENT_STOP_HOV = "#D14646"
-ACCENT_STOP_ACT = "#A03030"
-
-ACCENT_WATCH = "#2E67B2"
-ACCENT_WATCH_HOV = "#3777CC"
-ACCENT_WATCH_ACT = "#245494"
-
-ACCENT_WATCH_STOP = "#C26B1F"
-ACCENT_WATCH_STOP_HOV = "#D97926"
-ACCENT_WATCH_STOP_ACT = "#A35818"
-
-ACCENT_ALARM_BG = "#B91C1C"
-ACCENT_ALARM_DIM = "#7F1D1D"
-ACCENT_ALARM_ON = "#1A4D36"
-ACCENT_ALARM_ON_HOV = "#215F43"
-ACCENT_ALARM_OFF = "#2B2F38"
-ACCENT_ALARM_OFF_HOV = "#353A45"
-
-DOT_IDLE = "#6B7280"
-DOT_RUN = "#22C55E"
-DOT_WATCH = "#3B82F6"
-DOT_ALARM = "#F87171"
-
 ALLOWED_MAX_DISTANCES: tuple[int, ...] = (20, 25, 30)
 ALLOWED_MAP_PROFILES: tuple[str, ...] = ("genel", "sohan", "kizil_orman")
-SEG_TRACK_BG = "#0E1014"
-SEG_IDLE_BG = "#171920"
-SEG_IDLE_HOV = "#232733"
 
-PILL_IDLE_BG = "#23262E"
-PILL_RUN_BG = "#163B2B"
-PILL_RUN_FG = "#6EE7B7"
-PILL_WATCH_BG = "#1B3252"
-PILL_WATCH_FG = "#93C5FD"
-PILL_ALARM_BG = "#5C1919"
-PILL_ALARM_FG = "#FCA5A5"
+BANNER_ALARM_BG = "#541117"
+BANNER_ALARM_DIM = "#380C10"
+BANNER_QA_BG = "#291B0E"
 
 
 def _apply_win11_dark_titlebar(win: tk.Misc) -> None:
-    """Enable native Windows 11 dark title bar via DWM so window chrome blends seamlessly."""
+    """Enable native Windows 11 dark title bar + dark crimson caption tint via DWM."""
     try:
         win.update_idletasks()
         hwnd = int(_user32.GetAncestor(int(win.winfo_id()), _GA_ROOT)) or int(win.winfo_id())
         val = ctypes.c_int(1)
         dwmapi = ctypes.windll.dwmapi
-        # Attribute 20 works on Win11 & Win10 20H1+; fallback to 19 for older Win10 builds
         if dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(val), ctypes.sizeof(val)) != 0:
             dwmapi.DwmSetWindowAttribute(hwnd, 19, ctypes.byref(val), ctypes.sizeof(val))
+        # Win11 22000+ custom caption color (COLORREF BGR for #120D10 = 0x00100D12)
+        caption_bgr = ctypes.c_int(0x00100D12)
+        dwmapi.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(caption_bgr), ctypes.sizeof(caption_bgr))
+        border_bgr = ctypes.c_int(0x002B1F36)
+        dwmapi.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(border_bgr), ctypes.sizeof(border_bgr))
     except Exception:
         pass
 
 
-def _pick_fonts(root: tk.Tk) -> tuple[str, str]:
-    """Select the cleanest available modern Windows 11 UI and monospace font families."""
+def _pick_fonts(root: tk.Tk) -> tuple[str, str, str]:
+    """Select crisp Windows 11 UI, display-serif, and monospace font families."""
     try:
         fams = set(tkfont.families(root))
     except Exception:
         fams = set()
     ui_font = "Segoe UI Variable Text" if "Segoe UI Variable Text" in fams else "Segoe UI"
     mono_font = "Cascadia Mono" if "Cascadia Mono" in fams else "Consolas"
-    return ui_font, mono_font
+    display_font = next(
+        (f for f in ("Cinzel", "Palatino Linotype", "Georgia", "Cambria") if f in fams),
+        ui_font,
+    )
+    return ui_font, mono_font, display_font
 
 
-def _apply_app_icon(root: tk.Tk) -> Optional[ImageTk.PhotoImage]:
-    """Load the Avengers-inspired A emblem (.ico) onto the window titlebar and taskbar."""
+def _apply_app_icon(root: tk.Tk) -> tuple[Optional[ImageTk.PhotoImage], Optional[ImageTk.PhotoImage]]:
+    """Load the emblem (.ico) onto the window titlebar, taskbar, and small header badge."""
     ico_path = TEMPLATES_DIR / "app_icon.ico"
     if ico_path.exists():
         try:
@@ -122,17 +121,18 @@ def _apply_app_icon(root: tk.Tk) -> Optional[ImageTk.PhotoImage]:
             pass
         try:
             with Image.open(ico_path) as im:
-                im_rgba = im.convert("RGBA").resize((64, 64), Image.Resampling.LANCZOS)
-                photo = ImageTk.PhotoImage(im_rgba)
+                im_rgba = im.convert("RGBA")
+                photo = ImageTk.PhotoImage(im_rgba.resize((64, 64), Image.Resampling.LANCZOS))
+                small = ImageTk.PhotoImage(im_rgba.resize((20, 20), Image.Resampling.LANCZOS))
                 root.iconphoto(True, photo)
-                return photo
+                return photo, small
         except Exception:
-            return None
-    return None
+            return None, None
+    return None, None
 
 
 class AppGUI:
-    """Clean, native-style dark control panel for Alfa2 Metin Vision Assistant."""
+    """Metin2-themed dark crimson & antique gold control panel for DarkLu."""
 
     def __init__(self, config: AppConfig, auto_watch: bool = False, save_on_init: bool = True) -> None:
         self.config = config
@@ -144,7 +144,7 @@ class AppGUI:
         self._photo: Optional[ImageTk.PhotoImage] = None
         self._last_preview_pil: Optional[Image.Image] = None
         self._canvas_img_id: Optional[int] = None
-        self._last_banner_key: tuple[str, str, bool] = ("", "", False)
+        self._last_banner_key: tuple = ("", "", False)
         self._hotkey_prev: dict[str, bool] = {"start": False, "stop": False, "watch": False, "silence": False}
         self._closed = False
         self._alarm_blink = False
@@ -154,8 +154,6 @@ class AppGUI:
         self._dbg_vars: dict[str, tk.StringVar] = {}
         self.dbg_text: Optional[tk.Text] = None
         self.dbg_bot_text: Optional[tk.Text] = None
-        self._dist_buttons: dict[int, tk.Button] = {}
-        self._map_buttons: dict[str, tk.Button] = {}
         self._upd_win: Optional[tk.Toplevel] = None
         self._upd_queue: "queue.Queue[tuple]" = queue.Queue()
         self._upd_cancel_event: Optional[threading.Event] = None
@@ -170,13 +168,13 @@ class AppGUI:
 
         self.root = tk.Tk()
         self.root.title("DarkLu")
-        self.root.geometry("1100x692")
-        self.root.minsize(980, 668)
+        self.root.geometry("1128x706")
+        self.root.minsize(1010, 678)
         self.root.configure(bg=BG_APP)
-        self._app_icon = _apply_app_icon(self.root)
+        self._app_icon, self._brand_icon = _apply_app_icon(self.root)
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
-        self._ui_font, self._mono_font = _pick_fonts(self.root)
+        self._ui_font, self._mono_font, self._display_font = _pick_fonts(self.root)
         self._configure_ttk_styles()
         self._build_ui()
         _apply_win11_dark_titlebar(self.root)
@@ -186,7 +184,7 @@ class AppGUI:
         self.engine.set_gui_hwnd(self._gui_root_hwnd())
 
         self._refresh_windows(initial=True)
-        self._update_alarm_sound_button()
+        self._update_alarm_controls()
 
         if auto_watch:
             self.engine.start_watch_only()
@@ -228,13 +226,6 @@ class AppGUI:
         except Exception:
             return None
 
-    @staticmethod
-    def _bind_hover(widget: tk.Button, normal_bg: str, hover_bg: str) -> None:
-        widget._normal_bg = normal_bg  # type: ignore[attr-defined]
-        widget._hover_bg = hover_bg    # type: ignore[attr-defined]
-        widget.bind("<Enter>", lambda _e, w=widget: w.configure(bg=w._hover_bg))  # type: ignore[attr-defined]
-        widget.bind("<Leave>", lambda _e, w=widget: w.configure(bg=w._normal_bg))  # type: ignore[attr-defined]
-
     def _configure_ttk_styles(self) -> None:
         style = ttk.Style(self.root)
         try:
@@ -246,11 +237,11 @@ class AppGUI:
             fieldbackground=BG_INSET,
             background=BG_CONTROL,
             foreground=TEXT_PRIMARY,
-            arrowcolor=TEXT_SECONDARY,
-            bordercolor=BORDER_SUBTLE,
-            lightcolor=BORDER_SUBTLE,
-            darkcolor=BORDER_SUBTLE,
-            padding=(10, 7),
+            arrowcolor=TEXT_GOLD,
+            bordercolor=BORDER_IRON,
+            lightcolor=BORDER_IRON,
+            darkcolor=BORDER_IRON,
+            padding=(9, 5),
         )
         style.map(
             "App.TCombobox",
@@ -259,163 +250,244 @@ class AppGUI:
             selectforeground=[("readonly", TEXT_PRIMARY)],
             foreground=[("readonly", TEXT_PRIMARY)],
             background=[("active", BG_CONTROL_HOV), ("readonly", BG_CONTROL)],
-            bordercolor=[("focus", BORDER_FOCUS), ("hover", BORDER_FOCUS)],
-            arrowcolor=[("hover", TEXT_PRIMARY)],
+            bordercolor=[("focus", BORDER_GOLD), ("hover", BORDER_GOLD_DIM)],
+            arrowcolor=[("hover", BORDER_GOLD_HI)],
         )
         style.configure(
             "App.Vertical.TScrollbar",
-            background=BG_CONTROL,
+            background="#2B1F24",
             troughcolor=BG_INSET,
             bordercolor=BG_INSET,
             lightcolor=BG_INSET,
             darkcolor=BG_INSET,
-            arrowcolor=TEXT_MUTED,
+            arrowcolor=TEXT_GOLD,
             borderwidth=0,
             relief="flat",
         )
         style.map(
             "App.Vertical.TScrollbar",
-            background=[("active", BG_CONTROL_HOV), ("pressed", BORDER_FOCUS)],
-            arrowcolor=[("active", TEXT_PRIMARY)],
+            background=[("active", "#3D2B32"), ("pressed", BORDER_GOLD_DIM)],
+            arrowcolor=[("active", BORDER_GOLD_HI)],
         )
         self.root.option_add("*TCombobox*Listbox.background", BG_CARD)
         self.root.option_add("*TCombobox*Listbox.foreground", TEXT_PRIMARY)
-        self.root.option_add("*TCombobox*Listbox.selectBackground", ACCENT_WATCH)
-        self.root.option_add("*TCombobox*Listbox.selectForeground", "#FFFFFF")
+        self.root.option_add("*TCombobox*Listbox.selectBackground", CRIMSON_TOP)
+        self.root.option_add("*TCombobox*Listbox.selectForeground", "#FFF8ED")
         self.root.option_add("*TCombobox*Listbox.font", (self._ui_font, 9))
 
     def _build_ui(self) -> None:
-        outer = tk.Frame(self.root, bg=BG_APP, padx=16, pady=12)
+        outer = tk.Frame(self.root, bg=BG_APP, padx=14, pady=10)
         outer.pack(fill=tk.BOTH, expand=True)
 
-        # ---- TOP HEADER BAR (status dot, mode pill, detail text — zero OCR trigger keywords when idle) ----
-        self.banner_frame = tk.Frame(
-            outer,
-            bg=BG_CARD,
-            padx=14,
-            pady=9,
+        # ---- SLEEK TOP CREST BAR (Brand Emblem + Version — zero OCR trigger keywords!) ----
+        top_bar = tk.Frame(outer, bg=BG_APP)
+        top_bar.pack(fill=tk.X, pady=(0, 8))
+
+        brand_left = tk.Frame(top_bar, bg=BG_APP)
+        brand_left.pack(side=tk.LEFT)
+        if self._brand_icon is not None:
+            tk.Label(brand_left, image=self._brand_icon, bg=BG_APP).pack(side=tk.LEFT, padx=(2, 8))
+        tk.Label(
+            brand_left,
+            text="DARKLU",
+            bg=BG_APP,
+            fg=TEXT_GOLD,
+            font=(self._display_font, 12, "bold"),
+        ).pack(side=tk.LEFT)
+
+        tk.Label(
+            brand_left,
+            text="  ◆  Alfa2 Metin Asistanı",
+            bg=BG_APP,
+            fg=TEXT_MUTED,
+            font=(self._ui_font, 8),
+        ).pack(side=tk.LEFT, pady=(2, 0))
+
+        local_ver = load_local_manifest().version
+        tk.Label(
+            top_bar,
+            text=f"v{local_ver}",
+            bg=BG_INSET,
+            fg=TEXT_GOLD,
+            font=(self._mono_font, 8, "bold"),
+            padx=8,
+            pady=2,
             highlightthickness=1,
-            highlightbackground=BORDER_SUBTLE,
-            cursor="hand2",
-        )
-        self.banner_frame.pack(fill=tk.X, pady=(0, 12))
-        self.banner_frame.bind("<Button-1>", lambda _e: self._on_silence_alarm())
+            highlightbackground=BORDER_GOLD_DIM,
+        ).pack(side=tk.RIGHT, padx=(0, 2))
 
-        self.status_dot = tk.Canvas(
-            self.banner_frame, width=10, height=10, bg=BG_CARD, highlightthickness=0
-        )
-        self.status_dot.pack(side=tk.LEFT, padx=(0, 10))
-        self._status_dot_oval = self.status_dot.create_oval(1, 1, 9, 9, fill=DOT_IDLE, outline="")
+        make_ornate_divider(
+            outer, bg=BG_APP, line_color="#3E1E24", gem_color=BORDER_GOLD, height=8
+        ).pack(fill=tk.X, pady=(0, 8))
 
-        self.mode_pill = tk.Label(
-            self.banner_frame,
-            text="HAZIR",
-            bg=PILL_IDLE_BG,
-            fg=TEXT_SECONDARY,
-            font=(self._ui_font, 8, "bold"),
-            padx=9,
-            pady=3,
-        )
-        self.mode_pill.pack(side=tk.LEFT, padx=(0, 12))
-        self.mode_pill.bind("<Button-1>", lambda _e: self._on_silence_alarm())
-
-        self.banner_label = tk.Label(
-            self.banner_frame,
-            text="Sistem hazır — pencere seçip Başlat (Num7) veya İzle (Num9) ile devam edin",
-            bg=BG_CARD,
-            fg=TEXT_PRIMARY,
-            font=(self._ui_font, 10),
-            anchor="w",
-            cursor="hand2",
-        )
-        self.banner_label.pack(side=tk.LEFT, fill=tk.X, expand=True)
-        self.banner_label.bind("<Button-1>", lambda _e: self._on_silence_alarm())
-
-        # ---- MAIN TWO-COLUMN BODY (grid guarantees zero bottom clipping at any size) ----
+        # ---- MAIN TWO-COLUMN BODY ----
+        # Left Column: Large Ornate Live Preview + Live Game Info Deck
+        # Right Column: Window Selector + Metin Mode Rules + All Action/Alarm/Tool Buttons
         body = tk.Frame(outer, bg=BG_APP)
         body.pack(fill=tk.BOTH, expand=True)
         body.columnconfigure(0, weight=1)
-        body.columnconfigure(1, weight=0, minsize=330)
+        body.columnconfigure(1, weight=0, minsize=360)
         body.rowconfigure(0, weight=1)
 
-        # ---- LEFT COLUMN: Preview + 4-Cell Telemetry + Transport + Alarm ----
+        # =====================================================================
+        # LEFT COLUMN — Canlı Önizleme & Oyun Bilgi Ekranı
+        # =====================================================================
         left = tk.Frame(body, bg=BG_APP)
-        left.grid(row=0, column=0, sticky="nsew", padx=(0, 14))
+        left.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
         left.columnconfigure(0, weight=1)
         left.rowconfigure(0, weight=1)
 
-        # Preview Card (flexes cleanly; never pushes bottom controls off-screen)
-        preview_card = tk.Frame(
+        # 1) Ornate Forged-Iron Preview Frame
+        self.preview_panel = NotchedPanel(
             left,
-            bg=BG_PREVIEW,
-            highlightthickness=1,
-            highlightbackground=BORDER_SUBTLE,
+            parent_bg=BG_APP,
+            fill_top="#161013",
+            fill_bot="#0F0A0C",
+            body_bg=BG_PREVIEW,
+            border_outer="#442E33",
+            border_inner=BORDER_GOLD_DIM,
+            accent_gold=BORDER_GOLD,
+            notch_cut=11,
+            pad_x=9,
+            pad_y=9,
+            ornate_corners=True,
         )
-        preview_card.grid(row=0, column=0, sticky="nsew")
+        self.preview_panel.grid(row=0, column=0, sticky="nsew")
 
         self.preview_canvas = tk.Canvas(
-            preview_card,
-            width=600,
-            height=240,
+            self.preview_panel.body,
+            width=640,
+            height=340,
             bg=BG_PREVIEW,
             highlightthickness=0,
         )
-        self.preview_canvas.pack(fill=tk.BOTH, expand=True, padx=1, pady=1)
+        self.preview_canvas.pack(fill=tk.BOTH, expand=True)
+        self._placeholder_emblem_ids: list[int] = []
         self._placeholder_title_id = self.preview_canvas.create_text(
-            300,
-            110,
-            text="Canlı Önizleme",
-            fill=TEXT_SECONDARY,
-            font=(self._ui_font, 13, "bold"),
+            320,
+            155,
+            text="CANLI ÖNİZLEME",
+            fill=TEXT_GOLD,
+            font=(self._display_font, 13, "bold"),
             justify=tk.CENTER,
         )
         self._placeholder_id = self.preview_canvas.create_text(
-            300,
-            140,
-            text="Oyun penceresini seçip İzle (Num9) veya Başlat (Num7) tuşuna basın",
+            320,
+            188,
+            text="Oyun penceresini seçip Önizleme (Num9) veya Başlat (Num7) ile devam edin",
             fill=TEXT_MUTED,
             font=(self._ui_font, 9),
             justify=tk.CENTER,
         )
         self.preview_canvas.bind("<Configure>", self._recenter_placeholder)
 
-        # Structured 5-Metric Telemetry Strip
-        telem_card = tk.Frame(
+        # 2) Live Game Status & Telemetry Deck (below Preview on Left Side)
+        self.status_deck = NotchedPanel(
             left,
-            bg=BG_CARD,
-            padx=12,
-            pady=8,
-            highlightthickness=1,
-            highlightbackground=BORDER_SUBTLE,
+            parent_bg=BG_APP,
+            border_outer=BORDER_IRON,
+            border_inner=BORDER_GOLD_DIM,
+            accent_gold=BORDER_GOLD,
+            notch_cut=9,
+            pad_x=13,
+            pad_y=10,
+            ornate_corners=True,
         )
-        telem_card.grid(row=1, column=0, sticky="ew", pady=(10, 10))
-        telem_card.columnconfigure(0, weight=4)
-        telem_card.columnconfigure(1, weight=1)
-        telem_card.columnconfigure(2, weight=3)
-        telem_card.columnconfigure(3, weight=2)
-        telem_card.columnconfigure(4, weight=1)
+        self.status_deck.grid(row=1, column=0, sticky="ew", pady=(10, 0))
+
+        # Status Banner Row (clickable to silence active alarm)
+        self.banner_frame = tk.Frame(
+            self.status_deck.body,
+            bg=BG_INSET,
+            padx=10,
+            pady=7,
+            highlightthickness=1,
+            highlightbackground="#332328",
+            cursor="hand2",
+        )
+        self.banner_frame.pack(fill=tk.X)
+        self.banner_frame.bind("<Button-1>", lambda _e: self._on_silence_alarm())
+
+        self.status_dot = tk.Canvas(
+            self.banner_frame, width=12, height=12, bg=BG_INSET, highlightthickness=0, cursor="hand2"
+        )
+        self.status_dot.pack(side=tk.LEFT, padx=(0, 9))
+        self.status_dot.bind("<Button-1>", lambda _e: self._on_silence_alarm())
+        self._status_dot_ring = self.status_dot.create_polygon(
+            6, 0, 12, 6, 6, 12, 0, 6, fill="", outline=BORDER_GOLD_DIM, width=1
+        )
+        self._status_dot_oval = self.status_dot.create_polygon(
+            6, 2, 10, 6, 6, 10, 2, 6, fill=DOT_IDLE, outline=""
+        )
+
+        self.mode_pill = tk.Label(
+            self.banner_frame,
+            text="HAZIR",
+            bg=PILL_IDLE_BG,
+            fg=PILL_IDLE_FG,
+            font=(self._ui_font, 8, "bold"),
+            padx=9,
+            pady=2,
+            highlightthickness=1,
+            highlightbackground="#3D2C31",
+            cursor="hand2",
+        )
+        self.mode_pill.pack(side=tk.LEFT, padx=(0, 11))
+        self.mode_pill.bind("<Button-1>", lambda _e: self._on_silence_alarm())
+
+        self.banner_label = tk.Label(
+            self.banner_frame,
+            text="Sistem hazır — pencere seçip Başlat (Num7) veya Önizleme (Num9) ile devam edin",
+            bg=BG_INSET,
+            fg=TEXT_SECONDARY,
+            font=(self._ui_font, 9),
+            anchor="w",
+            cursor="hand2",
+        )
+        self.banner_label.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self.banner_label.bind("<Button-1>", lambda _e: self._on_silence_alarm())
+
+        make_ornate_divider(self.status_deck.body, bg=BG_CARD, height=11).pack(fill=tk.X, pady=(5, 4))
+
+        # 5 Carved Live Game Info Tiles
+        telem_row = tk.Frame(self.status_deck.body, bg=BG_CARD)
+        telem_row.pack(fill=tk.X)
+        telem_row.columnconfigure(0, weight=4)
+        telem_row.columnconfigure(1, weight=1)
+        telem_row.columnconfigure(2, weight=3)
+        telem_row.columnconfigure(3, weight=2)
+        telem_row.columnconfigure(4, weight=1)
 
         self._t_state_var = tk.StringVar(value="Hazır")
         self._t_elapsed_var = tk.StringVar(value="00:00")
         self._t_stones_var = tk.StringVar(value="0 (dk'da 0.0 tane)")
         self._t_coord_var = tk.StringVar(value="—")
         self._t_fps_var = tk.StringVar(value="—")
-        self.telemetry_var = tk.StringVar(value="Durum: Hazır  •  Süre: 00:00  •  Kırılan: 0 (dk'da 0.0 tane)  •  Konum: —  •  FPS: —")
+        self.telemetry_var = tk.StringVar(
+            value="Durum: Hazır  •  Süre: 00:00  •  Kırılan: 0 (dk'da 0.0 tane)  •  Konum: —  •  FPS: —"
+        )
 
         metrics = [
             ("DURUM", self._t_state_var, TEXT_PRIMARY),
             ("SÜRE", self._t_elapsed_var, TEXT_SECONDARY),
             ("KIRILAN TAŞ", self._t_stones_var, "#6EE7B7"),
-            ("KONUM", self._t_coord_var, TEXT_SECONDARY),
+            ("KONUM", self._t_coord_var, TEXT_GOLD),
             ("FPS", self._t_fps_var, TEXT_SECONDARY),
         ]
         for col_i, (label_txt, var, val_fg) in enumerate(metrics):
-            cell = tk.Frame(telem_card, bg=BG_CARD)
-            cell.grid(row=0, column=col_i, sticky="ew", padx=(0 if col_i == 0 else 10, 0))
+            cell = tk.Frame(
+                telem_row,
+                bg=BG_INSET,
+                padx=8,
+                pady=5,
+                highlightthickness=1,
+                highlightbackground="#2C1E23",
+            )
+            cell.grid(row=0, column=col_i, sticky="ew", padx=(0 if col_i == 0 else 6, 0))
             tk.Label(
                 cell,
                 text=label_txt,
-                bg=BG_CARD,
+                bg=BG_INSET,
                 fg=TEXT_MUTED,
                 font=(self._ui_font, 7, "bold"),
                 anchor="w",
@@ -423,125 +495,37 @@ class AppGUI:
             tk.Label(
                 cell,
                 textvariable=var,
-                bg=BG_CARD,
+                bg=BG_INSET,
                 fg=val_fg,
                 font=(self._mono_font, 9, "bold" if col_i in (0, 2) else "normal"),
                 anchor="w",
             ).pack(fill=tk.X, pady=(1, 0))
 
-        # Transport Row (3 balanced action buttons with hover transitions)
-        transport = tk.Frame(left, bg=BG_APP)
-        transport.grid(row=2, column=0, sticky="ew", pady=(0, 10))
-        transport.columnconfigure((0, 1), weight=1, uniform="tr")
-
-        self.btn_farm_toggle = tk.Button(
-            transport,
-            text="Başlat   (Num7)",
-            command=self._on_toggle_farm,
-            bg=ACCENT_START,
-            fg="#FFFFFF",
-            activebackground=ACCENT_START_ACT,
-            activeforeground="#FFFFFF",
-            font=(self._ui_font, 10, "bold"),
-            relief=tk.FLAT,
-            bd=0,
-            pady=10,
-            cursor="hand2",
-        )
-        self.btn_farm_toggle.grid(row=0, column=0, sticky="ew", padx=(0, 6))
-        self._bind_hover(self.btn_farm_toggle, ACCENT_START, ACCENT_START_HOV)
-
-        self.btn_watch = tk.Button(
-            transport,
-            text="İzle   (Num9)",
-            command=self._on_toggle_watch,
-            bg=ACCENT_WATCH,
-            fg="#FFFFFF",
-            activebackground=ACCENT_WATCH_ACT,
-            activeforeground="#FFFFFF",
-            font=(self._ui_font, 10, "bold"),
-            relief=tk.FLAT,
-            bd=0,
-            pady=10,
-            cursor="hand2",
-        )
-        self.btn_watch.grid(row=0, column=1, sticky="ew", padx=(6, 0))
-        self._bind_hover(self.btn_watch, ACCENT_WATCH, ACCENT_WATCH_HOV)
-
-        # Single Smart Alarm Bar + Sound Test
-        alarm_bar = tk.Frame(
-            left,
-            bg=BG_CARD,
-            padx=10,
-            pady=9,
-            highlightthickness=1,
-            highlightbackground=BORDER_SUBTLE,
-        )
-        alarm_bar.grid(row=3, column=0, sticky="ew")
-        alarm_bar.columnconfigure(0, weight=3)
-        alarm_bar.columnconfigure(1, weight=1)
-
-        self.btn_alarm_main = tk.Button(
-            alarm_bar,
-            text="Alarm Sesi: Açık   (Num4 Sustur)",
-            command=self._on_alarm_main_click,
-            bg=ACCENT_ALARM_ON,
-            fg="#ECFDF5",
-            activebackground=ACCENT_ALARM_BG,
-            activeforeground="#FFFFFF",
-            font=(self._ui_font, 9, "bold"),
-            relief=tk.FLAT,
-            bd=0,
-            pady=8,
-            cursor="hand2",
-        )
-        self.btn_alarm_main.grid(row=0, column=0, sticky="ew", padx=(0, 8))
-        self._bind_hover(self.btn_alarm_main, ACCENT_ALARM_ON, ACCENT_ALARM_ON_HOV)
-
-        self.btn_alarm_test = tk.Button(
-            alarm_bar,
-            text="Ses Testi",
-            command=self._on_test_alarm,
-            bg=BG_CONTROL,
-            fg=TEXT_PRIMARY,
-            activebackground=BG_CONTROL_ACT,
-            activeforeground=TEXT_PRIMARY,
-            font=(self._ui_font, 9, "bold"),
-            relief=tk.FLAT,
-            bd=0,
-            pady=8,
-            cursor="hand2",
-        )
-        self.btn_alarm_test.grid(row=0, column=1, sticky="ew")
-        self._bind_hover(self.btn_alarm_test, BG_CONTROL, BG_CONTROL_HOV)
-
-        # ---- RIGHT SIDEBAR (fixed 330px, grid layout aligns flush with left bottom edge) ----
-        right = tk.Frame(body, bg=BG_APP, width=330)
+        # =====================================================================
+        # RIGHT COLUMN — Pencere, Mod Seçenekleri ve Tüm Butonlar
+        # =====================================================================
+        right = tk.Frame(body, bg=BG_APP, width=360)
         right.grid(row=0, column=1, sticky="nsew")
+        right.grid_propagate(False)
         right.columnconfigure(0, weight=1)
         right.rowconfigure(1, weight=1)
 
-        # Card 1: Window Selector
-        win_card = tk.Frame(
+        # ---- Card 1: Oyun Penceresi ----
+        win_panel = NotchedPanel(
             right,
-            bg=BG_CARD,
-            padx=14,
-            pady=10,
-            highlightthickness=1,
-            highlightbackground=BORDER_SUBTLE,
+            parent_bg=BG_APP,
+            notch_cut=8,
+            pad_x=13,
+            pad_y=9,
+            ornate_corners=True,
         )
-        win_card.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        win_panel.grid(row=0, column=0, sticky="ew", pady=(0, 9))
 
-        tk.Label(
-            win_card,
-            text="OYUN PENCERESİ",
-            bg=BG_CARD,
-            fg=TEXT_MUTED,
-            font=(self._ui_font, 8, "bold"),
-            anchor="w",
+        make_section_header(
+            win_panel.body, "OYUN PENCERESİ", bg=BG_CARD, font=(self._ui_font, 8, "bold")
         ).pack(fill=tk.X, pady=(0, 7))
 
-        win_row = tk.Frame(win_card, bg=BG_CARD)
+        win_row = tk.Frame(win_panel.body, bg=BG_CARD)
         win_row.pack(fill=tk.X)
 
         self.window_var = tk.StringVar(value="")
@@ -552,46 +536,42 @@ class AppGUI:
             style="App.TCombobox",
             font=(self._ui_font, 9),
         )
-        self.win_combo.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 8))
+        self.win_combo.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 7))
         self.win_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_window_selected())
 
-        btn_refresh = tk.Button(
+        self.btn_refresh = CraftButton(
             win_row,
             text="Yenile",
             command=lambda: self._refresh_windows(initial=False),
-            bg=BG_CONTROL,
-            fg=TEXT_PRIMARY,
-            activebackground=BG_CONTROL_ACT,
-            activeforeground=TEXT_PRIMARY,
-            font=(self._ui_font, 9, "bold"),
-            relief=tk.FLAT,
-            bd=0,
-            padx=12,
-            pady=7,
-            cursor="hand2",
+            style="subtle",
+            height=30,
+            width=70,
+            font=(self._ui_font, 8, "bold"),
+            cut=6,
+            parent_bg=BG_CARD,
+            rivets=False,
         )
-        btn_refresh.pack(side=tk.RIGHT)
-        self._bind_hover(btn_refresh, BG_CONTROL, BG_CONTROL_HOV)
+        self.btn_refresh.pack(side=tk.RIGHT)
 
-        # Card 2: Metin Mode & Structured Rules Table
-        mode_card = tk.Frame(
+        # ---- Card 2: Metin Taşı Modu & Kurallar ----
+        mode_panel = NotchedPanel(
             right,
-            bg=BG_CARD,
-            padx=14,
-            pady=11,
-            highlightthickness=1,
-            highlightbackground=BORDER_SUBTLE,
+            parent_bg=BG_APP,
+            notch_cut=9,
+            pad_x=13,
+            pad_y=10,
+            ornate_corners=True,
         )
-        mode_card.grid(row=1, column=0, sticky="nsew", pady=(0, 10))
+        mode_panel.grid(row=1, column=0, sticky="nsew", pady=(0, 9))
 
-        mode_hdr = tk.Frame(mode_card, bg=BG_CARD)
-        mode_hdr.pack(fill=tk.X, pady=(0, 3))
+        mode_hdr = tk.Frame(mode_panel.body, bg=BG_CARD)
+        mode_hdr.pack(fill=tk.X, pady=(0, 2))
         tk.Label(
             mode_hdr,
             text="Metin Taşı Modu",
             bg=BG_CARD,
             fg=TEXT_PRIMARY,
-            font=(self._ui_font, 11, "bold"),
+            font=(self._ui_font, 10, "bold"),
             anchor="w",
         ).pack(side=tk.LEFT)
         tk.Label(
@@ -602,124 +582,81 @@ class AppGUI:
             font=(self._ui_font, 7, "bold"),
             padx=7,
             pady=2,
+            highlightthickness=1,
+            highlightbackground="#22573E",
         ).pack(side=tk.RIGHT)
 
         tk.Label(
-            mode_card,
+            mode_panel.body,
             text="Yakındaki metini seçer, kırılana kadar keser ve sıradakine geçer.",
             bg=BG_CARD,
             fg=TEXT_SECONDARY,
-            font=(self._ui_font, 9),
+            font=(self._ui_font, 8),
             justify=tk.LEFT,
             anchor="w",
-            wraplength=296,
+            wraplength=316,
         ).pack(fill=tk.X, pady=(1, 7))
 
         rules_box = tk.Frame(
-            mode_card,
+            mode_panel.body,
             bg=BG_INSET,
-            padx=11,
-            pady=6,
+            padx=10,
+            pady=7,
             highlightthickness=1,
-            highlightbackground=BORDER_SUBTLE,
+            highlightbackground="#332328",
         )
-        rules_box.pack(fill=tk.X)
+        rules_box.pack(fill=tk.BOTH, expand=True)
         rules_box.columnconfigure(1, weight=1)
 
-        # Row 0: Interactive segmented Map Profile selector (Genel | Sohan | Kızıl Orman — instant live switch)
+        # Row 0: Harita Segmented Control
         tk.Label(
             rules_box,
             text="Harita",
             bg=BG_INSET,
-            fg=TEXT_SECONDARY,
+            fg=TEXT_GOLD,
             font=(self._ui_font, 8, "bold"),
             anchor="w",
         ).grid(row=0, column=0, sticky="w", pady=2)
 
-        map_seg = tk.Frame(
+        self.map_seg = CraftSegmentBar(
             rules_box,
-            bg=SEG_TRACK_BG,
-            padx=2,
-            pady=2,
-            highlightthickness=1,
-            highlightbackground=BORDER_FOCUS,
+            items=[(k, MAP_PROFILE_LABELS[k]) for k in ALLOWED_MAP_PROFILES],
+            on_select=lambda k: self._on_select_map_profile(str(k)),
+            selected=self._current_map_profile(),
+            height=26,
+            width=216,
+            font=(self._ui_font, 8, "bold"),
+            parent_bg=BG_INSET,
         )
-        map_seg.grid(row=0, column=1, sticky="e", pady=1)
+        self.map_seg.grid(row=0, column=1, sticky="e", pady=1)
 
-        self._map_buttons = {}
-        for i_m, prof_key in enumerate(ALLOWED_MAP_PROFILES):
-            b_map = tk.Button(
-                map_seg,
-                text=MAP_PROFILE_LABELS[prof_key],
-                command=lambda p=prof_key: self._on_select_map_profile(p),
-                bg=SEG_IDLE_BG,
-                fg=TEXT_SECONDARY,
-                activebackground=ACCENT_START_ACT,
-                activeforeground="#FFFFFF",
-                font=(self._ui_font, 8, "bold"),
-                relief=tk.FLAT,
-                bd=0,
-                padx=7,
-                pady=2,
-                cursor="hand2",
-            )
-            b_map.pack(side=tk.LEFT, padx=(0 if i_m == 0 else 2, 0))
-            b_map.bind("<Enter>", lambda _e, p=prof_key: self._on_map_btn_hover(p, True))
-            b_map.bind("<Leave>", lambda _e, p=prof_key: self._on_map_btn_hover(p, False))
-            self._map_buttons[prof_key] = b_map
-        self._refresh_map_buttons()
+        tk.Frame(rules_box, bg=BORDER_SUBTLE, height=1).grid(row=1, column=0, columnspan=2, sticky="ew", pady=4)
 
-        tk.Frame(rules_box, bg=BORDER_SUBTLE, height=1).grid(
-            row=1, column=0, columnspan=2, sticky="ew", pady=3
-        )
-
-        # Row 2: Interactive segmented Range Limit selector (20m / 25m / 30m — instant live apply)
+        # Row 2: Menzil Sınırı Segmented Control
         tk.Label(
             rules_box,
             text="Menzil Sınırı",
             bg=BG_INSET,
-            fg=TEXT_SECONDARY,
+            fg=TEXT_GOLD,
             font=(self._ui_font, 8, "bold"),
             anchor="w",
         ).grid(row=2, column=0, sticky="w", pady=2)
 
-        seg_track = tk.Frame(
+        self.dist_seg = CraftSegmentBar(
             rules_box,
-            bg=SEG_TRACK_BG,
-            padx=2,
-            pady=2,
-            highlightthickness=1,
-            highlightbackground=BORDER_FOCUS,
+            items=[(d, f"{d}m") for d in ALLOWED_MAX_DISTANCES],
+            on_select=lambda v: self._on_select_max_distance(int(v)),
+            selected=self._current_max_distance_int(),
+            height=25,
+            width=142,
+            font=(self._mono_font, 8, "bold"),
+            parent_bg=BG_INSET,
         )
-        seg_track.grid(row=2, column=1, sticky="e", pady=1)
+        self.dist_seg.grid(row=2, column=1, sticky="e", pady=1)
 
-        self._dist_buttons = {}
-        for i_d, d_val in enumerate(ALLOWED_MAX_DISTANCES):
-            b_dist = tk.Button(
-                seg_track,
-                text=f"{d_val}m",
-                command=lambda v=d_val: self._on_select_max_distance(v),
-                bg=SEG_IDLE_BG,
-                fg=TEXT_SECONDARY,
-                activebackground=ACCENT_START_ACT,
-                activeforeground="#FFFFFF",
-                font=(self._mono_font, 8, "bold"),
-                relief=tk.FLAT,
-                bd=0,
-                padx=8,
-                pady=2,
-                cursor="hand2",
-            )
-            b_dist.pack(side=tk.LEFT, padx=(0 if i_d == 0 else 2, 0))
-            b_dist.bind("<Enter>", lambda _e, v=d_val: self._on_dist_btn_hover(v, True))
-            b_dist.bind("<Leave>", lambda _e, v=d_val: self._on_dist_btn_hover(v, False))
-            self._dist_buttons[d_val] = b_dist
-        self._refresh_distance_buttons()
+        tk.Frame(rules_box, bg=BORDER_SUBTLE, height=1).grid(row=3, column=0, columnspan=2, sticky="ew", pady=4)
 
-        # Row 4: Editable Takılma Kuralı (stall timeout sec)
-        tk.Frame(rules_box, bg=BORDER_SUBTLE, height=1).grid(
-            row=3, column=0, columnspan=2, sticky="ew", pady=3
-        )
+        # Row 4: Editable Takılma Kuralı
         tk.Label(
             rules_box,
             text="Takılma Kuralı",
@@ -727,15 +664,17 @@ class AppGUI:
             fg=TEXT_MUTED,
             font=(self._ui_font, 8),
             anchor="w",
-        ).grid(row=4, column=0, sticky="w", pady=1)
+        ).grid(row=4, column=0, sticky="w", pady=2)
 
         stall_wrap = tk.Frame(rules_box, bg=BG_INSET)
-        stall_wrap.grid(row=4, column=1, sticky="e", pady=1)
+        stall_wrap.grid(row=4, column=1, sticky="e", pady=2)
 
         self._stall_sec_var = tk.StringVar(value=self._fmt_num(self.config.hp_stall_timeout_sec))
         self.ent_stall_sec = self._make_num_entry(stall_wrap, self._stall_sec_var, width=4)
         self.ent_stall_sec.pack(side=tk.LEFT)
-        self._bind_num_entry(self.ent_stall_sec, self._stall_sec_var, "hp_stall_timeout_sec", 1.0, 120.0, "Takılma süresi", " sn")
+        self._bind_num_entry(
+            self.ent_stall_sec, self._stall_sec_var, "hp_stall_timeout_sec", 1.0, 120.0, "Takılma süresi", " sn"
+        )
         tk.Label(
             stall_wrap,
             text=" sn / %97 HP",
@@ -744,10 +683,9 @@ class AppGUI:
             font=(self._mono_font, 8),
         ).pack(side=tk.LEFT)
 
-        # Row 6: Editable Terk Manevrası (angle deg + walk sec)
-        tk.Frame(rules_box, bg=BORDER_SUBTLE, height=1).grid(
-            row=5, column=0, columnspan=2, sticky="ew", pady=3
-        )
+        tk.Frame(rules_box, bg=BORDER_SUBTLE, height=1).grid(row=5, column=0, columnspan=2, sticky="ew", pady=4)
+
+        # Row 6: Editable Terk Manevrası
         tk.Label(
             rules_box,
             text="Terk Manevrası",
@@ -755,15 +693,25 @@ class AppGUI:
             fg=TEXT_MUTED,
             font=(self._ui_font, 8),
             anchor="w",
-        ).grid(row=6, column=0, sticky="w", pady=1)
+        ).grid(row=6, column=0, sticky="w", pady=2)
 
         abandon_wrap = tk.Frame(rules_box, bg=BG_INSET)
-        abandon_wrap.grid(row=6, column=1, sticky="e", pady=1)
+        abandon_wrap.grid(row=6, column=1, sticky="e", pady=2)
 
-        self._abandon_deg_var = tk.StringVar(value=self._fmt_num(getattr(self.config, "abandon_turn_angle_deg", 120.0)))
+        self._abandon_deg_var = tk.StringVar(
+            value=self._fmt_num(getattr(self.config, "abandon_turn_angle_deg", 120.0))
+        )
         self.ent_abandon_deg = self._make_num_entry(abandon_wrap, self._abandon_deg_var, width=4)
         self.ent_abandon_deg.pack(side=tk.LEFT)
-        self._bind_num_entry(self.ent_abandon_deg, self._abandon_deg_var, "abandon_turn_angle_deg", 0.0, 360.0, "Terk açısı", "°")
+        self._bind_num_entry(
+            self.ent_abandon_deg,
+            self._abandon_deg_var,
+            "abandon_turn_angle_deg",
+            0.0,
+            360.0,
+            "Terk açısı",
+            "°",
+        )
         tk.Label(
             abandon_wrap,
             text="° + ",
@@ -772,10 +720,20 @@ class AppGUI:
             font=(self._mono_font, 8),
         ).pack(side=tk.LEFT)
 
-        self._abandon_walk_var = tk.StringVar(value=self._fmt_num(getattr(self.config, "abandon_walk_sec", 4.0)))
+        self._abandon_walk_var = tk.StringVar(
+            value=self._fmt_num(getattr(self.config, "abandon_walk_sec", 4.0))
+        )
         self.ent_abandon_walk = self._make_num_entry(abandon_wrap, self._abandon_walk_var, width=3)
         self.ent_abandon_walk.pack(side=tk.LEFT)
-        self._bind_num_entry(self.ent_abandon_walk, self._abandon_walk_var, "abandon_walk_sec", 0.0, 30.0, "Terk yürüme süresi", " sn")
+        self._bind_num_entry(
+            self.ent_abandon_walk,
+            self._abandon_walk_var,
+            "abandon_walk_sec",
+            0.0,
+            30.0,
+            "Terk yürüme süresi",
+            " sn",
+        )
         tk.Label(
             abandon_wrap,
             text=" sn",
@@ -784,14 +742,14 @@ class AppGUI:
             font=(self._mono_font, 8),
         ).pack(side=tk.LEFT)
 
-        rules = [
+        # Static concise rules
+        static_rules = [
             ("Tarama Turu", "12 × 30° + 4 sn"),
             ("Dolu Metin", "< %95 HP atla"),
-            ("Koruma", "Sadece sesli uyarı"),
         ]
-        for idx, (rk, rv) in enumerate(rules, start=4):
+        for idx, (rk, rv) in enumerate(static_rules, start=4):
             tk.Frame(rules_box, bg=BORDER_SUBTLE, height=1).grid(
-                row=idx * 2 - 1, column=0, columnspan=2, sticky="ew", pady=3
+                row=idx * 2 - 1, column=0, columnspan=2, sticky="ew", pady=4
             )
             tk.Label(
                 rules_box,
@@ -810,92 +768,174 @@ class AppGUI:
                 anchor="e",
             ).grid(row=idx * 2, column=1, sticky="e", pady=1)
 
-        # Card 3: Hotkeys + Separate Debugger Button (always visible & flush with left bottom edge)
-        foot_card = tk.Frame(
+        # ---- Card 3: Kontrol & Butonlar (Mod seçeneklerinin hemen altında, sağ panele uygun kompakt boyutlarda) ----
+        ctrl_panel = NotchedPanel(
             right,
-            bg=BG_CARD,
-            padx=14,
-            pady=10,
-            highlightthickness=1,
-            highlightbackground=BORDER_SUBTLE,
+            parent_bg=BG_APP,
+            notch_cut=9,
+            pad_x=13,
+            pad_y=10,
+            ornate_corners=True,
         )
-        foot_card.grid(row=2, column=0, sticky="ew")
+        ctrl_panel.grid(row=2, column=0, sticky="ew")
 
-        hk_grid = tk.Frame(foot_card, bg=BG_CARD)
-        hk_grid.pack(fill=tk.X, pady=(0, 10))
-        hk_grid.columnconfigure((0, 1), weight=1)
+        make_section_header(
+            ctrl_panel.body, "KONTROL", bg=BG_CARD, font=(self._ui_font, 8, "bold")
+        ).pack(fill=tk.X, pady=(0, 7))
+
+        # Primary Action Buttons: Başlat (Num7) & Önizleme (Num9)
+        act_row = tk.Frame(ctrl_panel.body, bg=BG_CARD)
+        act_row.pack(fill=tk.X)
+        act_row.columnconfigure((0, 1), weight=1, uniform="act")
+
+        self.btn_farm_toggle = CraftButton(
+            act_row,
+            text="▶  Başlat (Num7)",
+            command=self._on_toggle_farm,
+            style="crimson",
+            height=35,
+            font=(self._ui_font, 9, "bold"),
+            cut=7,
+            parent_bg=BG_CARD,
+            rivets=True,
+        )
+        self.btn_farm_toggle.grid(row=0, column=0, sticky="ew", padx=(0, 5))
+
+        self.btn_watch = CraftButton(
+            act_row,
+            text="◆  Önizleme (Num9)",
+            command=self._on_toggle_watch,
+            style="steel",
+            height=35,
+            font=(self._ui_font, 9, "bold"),
+            cut=7,
+            parent_bg=BG_CARD,
+            rivets=True,
+        )
+        self.btn_watch.grid(row=0, column=1, sticky="ew", padx=(5, 0))
+
+        make_ornate_divider(ctrl_panel.body, bg=BG_CARD, height=11).pack(fill=tk.X, pady=(6, 5))
+
+        # Alarm Row: [✓] Alarm Sesi checkbox + Sustur (Num4) "Farkettim" button + Test
+        alarm_row = tk.Frame(ctrl_panel.body, bg=BG_CARD)
+        alarm_row.pack(fill=tk.X)
+
+        self.chk_alarm_sound = CraftCheckbox(
+            alarm_row,
+            text="Alarm Sesi",
+            checked=bool(self.config.alarm_sound_enabled),
+            command=self._on_alarm_sound_checkbox,
+            font=(self._ui_font, 8, "bold"),
+            parent_bg=BG_CARD,
+        )
+        self.chk_alarm_sound.pack(side=tk.LEFT, pady=2)
+
+        self.btn_alarm_test = CraftButton(
+            alarm_row,
+            text="Test",
+            command=self._on_test_alarm,
+            style="subtle",
+            height=29,
+            width=46,
+            font=(self._ui_font, 8, "bold"),
+            cut=5,
+            parent_bg=BG_CARD,
+            rivets=False,
+        )
+        self.btn_alarm_test.pack(side=tk.RIGHT, padx=(5, 0))
+
+        self.btn_alarm_mute = CraftButton(
+            alarm_row,
+            text="Sustur (Num4)",
+            command=self._on_silence_alarm,
+            style="subtle",
+            height=29,
+            width=126,
+            font=(self._ui_font, 8, "bold"),
+            cut=6,
+            parent_bg=BG_CARD,
+            rivets=False,
+        )
+        self.btn_alarm_mute.pack(side=tk.RIGHT)
+
+        make_ornate_divider(ctrl_panel.body, bg=BG_CARD, height=11).pack(fill=tk.X, pady=(6, 5))
+
+        # Utility Buttons Row: Canlı Debugger & Güncelle
+        tool_row = tk.Frame(ctrl_panel.body, bg=BG_CARD)
+        tool_row.pack(fill=tk.X)
+        tool_row.columnconfigure(0, weight=3)
+        tool_row.columnconfigure(1, weight=2)
+
+        self.btn_debugger = CraftButton(
+            tool_row,
+            text="Canlı Debugger",
+            command=self._open_debugger,
+            style="steel",
+            height=30,
+            font=(self._ui_font, 8, "bold"),
+            cut=6,
+            parent_bg=BG_CARD,
+            rivets=False,
+        )
+        self.btn_debugger.grid(row=0, column=0, sticky="ew", padx=(0, 5))
+
+        self.btn_update = CraftButton(
+            tool_row,
+            text="Güncelle",
+            command=self._open_updater,
+            style="steel",
+            height=30,
+            font=(self._ui_font, 8, "bold"),
+            cut=6,
+            parent_bg=BG_CARD,
+            rivets=False,
+        )
+        self.btn_update.grid(row=0, column=1, sticky="ew", padx=(5, 0))
+
+        # Compact Hotkeys Legend
+        hk_bar = tk.Frame(
+            ctrl_panel.body,
+            bg=BG_INSET,
+            padx=8,
+            pady=5,
+            highlightthickness=1,
+            highlightbackground="#2B1E23",
+        )
+        hk_bar.pack(fill=tk.X, pady=(8, 0))
+        hk_bar.columnconfigure((0, 1), weight=1)
 
         hotkeys = [
             ("Num7", "Başlat"),
             ("Num8", "Durdur"),
-            ("Num9", "İzle / Kapat"),
-            ("Num4", "Alarm Sustur"),
+            ("Num9", "Önizleme"),
+            ("Num4", "Sustur"),
         ]
         for i, (key_txt, desc_txt) in enumerate(hotkeys):
             r_i, c_i = divmod(i, 2)
-            item = tk.Frame(hk_grid, bg=BG_CARD)
-            item.grid(row=r_i, column=c_i, sticky="w", pady=2, padx=(0 if c_i == 0 else 8, 0))
+            item = tk.Frame(hk_bar, bg=BG_INSET)
+            item.grid(row=r_i, column=c_i, sticky="w", pady=1, padx=(0 if c_i == 0 else 8, 0))
             tk.Label(
                 item,
                 text=key_txt,
-                bg=BG_INSET,
-                fg=TEXT_PRIMARY,
-                font=(self._mono_font, 8, "bold"),
-                padx=6,
+                bg=BG_CONTROL,
+                fg=TEXT_GOLD,
+                font=(self._mono_font, 7, "bold"),
+                padx=5,
                 pady=1,
                 highlightthickness=1,
-                highlightbackground=BORDER_SUBTLE,
+                highlightbackground=BORDER_GOLD_DIM,
             ).pack(side=tk.LEFT, padx=(0, 6))
             tk.Label(
                 item,
                 text=desc_txt,
-                bg=BG_CARD,
+                bg=BG_INSET,
                 fg=TEXT_SECONDARY,
                 font=(self._ui_font, 8),
             ).pack(side=tk.LEFT)
 
-        foot_btns = tk.Frame(foot_card, bg=BG_CARD)
-        foot_btns.pack(fill=tk.X)
-        foot_btns.columnconfigure(0, weight=3)
-        foot_btns.columnconfigure(1, weight=2)
-
-        self.btn_debugger = tk.Button(
-            foot_btns,
-            text="Canlı Debugger",
-            command=self._open_debugger,
-            bg=BG_CONTROL,
-            fg=TEXT_PRIMARY,
-            activebackground=BG_CONTROL_ACT,
-            activeforeground="#FFFFFF",
-            font=(self._ui_font, 9, "bold"),
-            relief=tk.FLAT,
-            bd=0,
-            pady=8,
-            cursor="hand2",
-            highlightthickness=1,
-            highlightbackground=BORDER_FOCUS,
-        )
-        self.btn_debugger.grid(row=0, column=0, sticky="ew", padx=(0, 6))
-        self._bind_hover(self.btn_debugger, BG_CONTROL, BG_CONTROL_HOV)
-
-        self.btn_update = tk.Button(
-            foot_btns,
-            text="Güncelle",
-            command=self._open_updater,
-            bg=BG_CONTROL,
-            fg=TEXT_PRIMARY,
-            activebackground=BG_CONTROL_ACT,
-            activeforeground="#FFFFFF",
-            font=(self._ui_font, 9, "bold"),
-            relief=tk.FLAT,
-            bd=0,
-            pady=8,
-            cursor="hand2",
-            highlightthickness=1,
-            highlightbackground=BORDER_FOCUS,
-        )
-        self.btn_update.grid(row=0, column=1, sticky="ew", padx=(2, 0))
-        self._bind_hover(self.btn_update, BG_CONTROL, BG_CONTROL_HOV)
+    # =========================================================================
+    # Secondary Window 1: Canlı Debugger (Metin2 Crimson & Gold Theme)
+    # =========================================================================
 
     def _open_debugger(self) -> None:
         """Open (or focus) the separate Live Debugger popup window."""
@@ -911,8 +951,8 @@ class AppGUI:
         win = tk.Toplevel(self.root)
         # Title contains 'DarkLu' so list_open_windows excludes it automatically
         win.title("DarkLu — Debugger")
-        win.geometry("470x690")
-        win.minsize(400, 540)
+        win.geometry("480x700")
+        win.minsize(410, 550)
         win.configure(bg=BG_APP)
         win.protocol("WM_DELETE_WINDOW", self._close_debugger)
         _apply_win11_dark_titlebar(win)
@@ -921,72 +961,63 @@ class AppGUI:
         self._last_rendered_dbg_events = []
         self._last_rendered_dbg_bot_events = []
 
-        dbg_col = tk.Frame(
+        dbg_panel = NotchedPanel(
             win,
-            bg=BG_CARD,
-            padx=14,
-            pady=14,
-            highlightthickness=1,
-            highlightbackground=BORDER_SUBTLE,
+            parent_bg=BG_APP,
+            notch_cut=10,
+            pad_x=14,
+            pad_y=12,
+            ornate_corners=True,
         )
-        dbg_col.pack(fill=tk.BOTH, expand=True, padx=12, pady=12)
+        dbg_panel.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        dbg_col = dbg_panel.body
 
         dbg_hdr = tk.Frame(dbg_col, bg=BG_CARD)
-        dbg_hdr.pack(fill=tk.X, pady=(0, 10))
+        dbg_hdr.pack(fill=tk.X, pady=(0, 9))
         tk.Label(
             dbg_hdr,
-            text="Canlı Debugger",
+            text="CANLI DEBUGGER",
             bg=BG_CARD,
-            fg=TEXT_PRIMARY,
-            font=(self._ui_font, 11, "bold"),
+            fg=TEXT_GOLD,
+            font=(self._display_font, 10, "bold"),
             anchor="w",
         ).pack(side=tk.LEFT)
 
-        btn_clear = tk.Button(
+        CraftButton(
             dbg_hdr,
             text="Temizle",
             command=self._on_clear_debug,
-            bg=BG_CONTROL,
-            fg=TEXT_SECONDARY,
-            activebackground=BG_CONTROL_ACT,
-            activeforeground=TEXT_PRIMARY,
+            style="subtle",
+            height=26,
+            width=72,
             font=(self._ui_font, 8, "bold"),
-            relief=tk.FLAT,
-            bd=0,
-            padx=10,
-            pady=4,
-            cursor="hand2",
-        )
-        btn_clear.pack(side=tk.RIGHT, padx=(6, 0))
-        self._bind_hover(btn_clear, BG_CONTROL, BG_CONTROL_HOV)
+            cut=5,
+            parent_bg=BG_CARD,
+            rivets=False,
+        ).pack(side=tk.RIGHT, padx=(6, 0))
 
-        btn_copy = tk.Button(
+        CraftButton(
             dbg_hdr,
             text="Kopyala",
             command=self._on_copy_debug,
-            bg=BG_CONTROL,
-            fg=TEXT_PRIMARY,
-            activebackground=BG_CONTROL_ACT,
-            activeforeground="#FFFFFF",
+            style="steel",
+            height=26,
+            width=72,
             font=(self._ui_font, 8, "bold"),
-            relief=tk.FLAT,
-            bd=0,
-            padx=10,
-            pady=4,
-            cursor="hand2",
-        )
-        btn_copy.pack(side=tk.RIGHT)
-        self._bind_hover(btn_copy, BG_CONTROL, BG_CONTROL_HOV)
+            cut=5,
+            parent_bg=BG_CARD,
+            rivets=False,
+        ).pack(side=tk.RIGHT)
 
         kv_card = tk.Frame(
             dbg_col,
             bg=BG_INSET,
             padx=10,
-            pady=9,
+            pady=8,
             highlightthickness=1,
-            highlightbackground=BORDER_SUBTLE,
+            highlightbackground="#332328",
         )
-        kv_card.pack(fill=tk.X, pady=(0, 12))
+        kv_card.pack(fill=tk.X, pady=(0, 10))
         kv_card.columnconfigure(1, weight=1)
 
         self._dbg_vars = {}
@@ -1024,22 +1055,21 @@ class AppGUI:
                 justify=tk.LEFT,
             ).grid(row=r_i, column=1, sticky="ew", pady=2)
 
-        tk.Label(
+        make_section_header(
             dbg_col,
-            text="BOT KONTROL GÜNLÜĞÜ (Son 3 Saat)",
+            "BOT KONTROL GÜNLÜĞÜ (Son 3 Saat)",
             bg=BG_CARD,
-            fg="#FCD34D",
             font=(self._ui_font, 8, "bold"),
-            anchor="w",
-        ).pack(fill=tk.X, pady=(0, 6))
+            accent="#FCD34D",
+        ).pack(fill=tk.X, pady=(0, 5))
 
         bot_log_wrap = tk.Frame(
             dbg_col,
             bg=BG_INSET,
             highlightthickness=1,
-            highlightbackground=BORDER_SUBTLE,
+            highlightbackground="#332328",
         )
-        bot_log_wrap.pack(fill=tk.X, pady=(0, 12))
+        bot_log_wrap.pack(fill=tk.X, pady=(0, 10))
 
         bot_scroll = ttk.Scrollbar(bot_log_wrap, orient=tk.VERTICAL, style="App.Vertical.TScrollbar")
         bot_scroll.pack(side=tk.RIGHT, fill=tk.Y)
@@ -1072,20 +1102,19 @@ class AppGUI:
         ):
             self.dbg_bot_text.tag_configure(tag_name, foreground=fg_col)
 
-        tk.Label(
+        make_section_header(
             dbg_col,
-            text="OLAY GÜNLÜĞÜ",
+            "OLAY GÜNLÜĞÜ",
             bg=BG_CARD,
-            fg=TEXT_MUTED,
             font=(self._ui_font, 8, "bold"),
-            anchor="w",
-        ).pack(fill=tk.X, pady=(0, 6))
+            accent=TEXT_GOLD,
+        ).pack(fill=tk.X, pady=(0, 5))
 
         log_wrap = tk.Frame(
             dbg_col,
             bg=BG_INSET,
             highlightthickness=1,
-            highlightbackground=BORDER_SUBTLE,
+            highlightbackground="#332328",
         )
         log_wrap.pack(fill=tk.BOTH, expand=True)
 
@@ -1110,11 +1139,14 @@ class AppGUI:
         self.dbg_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         dbg_scroll.config(command=self.dbg_text.yview)
 
-        self.dbg_text.tag_configure("ok", foreground="#6EE7B7")
-        self.dbg_text.tag_configure("warn", foreground="#FCD34D")
-        self.dbg_text.tag_configure("err", foreground="#FCA5A5")
-        self.dbg_text.tag_configure("info", foreground="#93C5FD")
-        self.dbg_text.tag_configure("dim", foreground=TEXT_SECONDARY)
+        for tag_name, fg_col in (
+            ("ok", "#6EE7B7"),
+            ("warn", "#FCD34D"),
+            ("err", "#FCA5A5"),
+            ("info", "#93C5FD"),
+            ("dim", TEXT_SECONDARY),
+        ):
+            self.dbg_text.tag_configure(tag_name, foreground=fg_col)
 
         if "bot_count" in self._dbg_vars:
             self._dbg_vars["bot_count"].set(self.engine.stats.bot_count_text())
@@ -1139,6 +1171,10 @@ class AppGUI:
         self.dbg_bot_text = None
         self._last_rendered_dbg_events = []
         self._last_rendered_dbg_bot_events = []
+
+    # =========================================================================
+    # Secondary Window 2: Güncelleme (Metin2 Crimson & Gold Theme)
+    # =========================================================================
 
     def _center_popup(self, win: tk.Toplevel, width: int, height: int) -> None:
         try:
@@ -1172,19 +1208,20 @@ class AppGUI:
         win.configure(bg=BG_APP)
         win.transient(self.root)
         win.protocol("WM_DELETE_WINDOW", self._close_updater)
-        self._center_popup(win, 456, 250)
+        self._center_popup(win, 468, 260)
         _apply_win11_dark_titlebar(win)
         self._upd_win = win
 
-        card = tk.Frame(
+        upd_panel = NotchedPanel(
             win,
-            bg=BG_CARD,
-            padx=18,
-            pady=16,
-            highlightthickness=1,
-            highlightbackground=BORDER_SUBTLE,
+            parent_bg=BG_APP,
+            notch_cut=10,
+            pad_x=18,
+            pad_y=15,
+            ornate_corners=True,
         )
-        card.pack(fill=tk.BOTH, expand=True, padx=12, pady=12)
+        upd_panel.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        card = upd_panel.body
 
         hdr = tk.Frame(card, bg=BG_CARD)
         hdr.pack(fill=tk.X, pady=(0, 10))
@@ -1197,6 +1234,8 @@ class AppGUI:
             font=(self._ui_font, 7, "bold"),
             padx=8,
             pady=2,
+            highlightthickness=1,
+            highlightbackground=BORDER_GOLD_DIM,
         )
         badge.pack(side=tk.LEFT)
 
@@ -1205,7 +1244,7 @@ class AppGUI:
             hdr,
             text=f"Mevcut: v{local_ver}",
             bg=BG_CARD,
-            fg=TEXT_MUTED,
+            fg=TEXT_GOLD,
             font=(self._mono_font, 8),
         )
         ver_lbl.pack(side=tk.RIGHT)
@@ -1228,7 +1267,7 @@ class AppGUI:
             font=(self._ui_font, 9),
             anchor="w",
             justify=tk.LEFT,
-            wraplength=370,
+            wraplength=386,
         )
         desc_lbl.pack(fill=tk.X, pady=(0, 10))
 
@@ -1238,7 +1277,7 @@ class AppGUI:
             padx=10,
             pady=7,
             highlightthickness=1,
-            highlightbackground=BORDER_SUBTLE,
+            highlightbackground="#332328",
         )
         notes_lbl = tk.Label(
             notes_box,
@@ -1248,26 +1287,26 @@ class AppGUI:
             font=(self._ui_font, 8),
             anchor="w",
             justify=tk.LEFT,
-            wraplength=348,
+            wraplength=362,
         )
         notes_lbl.pack(fill=tk.X)
 
         bar_frame = tk.Frame(card, bg=BG_CARD)
         bar_canvas = tk.Canvas(
             bar_frame,
-            height=8,
+            height=9,
             bg=SEG_TRACK_BG,
             highlightthickness=1,
-            highlightbackground=BORDER_FOCUS,
+            highlightbackground=BORDER_GOLD_DIM,
         )
         bar_canvas.pack(fill=tk.X)
-        self._upd_bar_fill_id = bar_canvas.create_rectangle(0, 0, 0, 8, fill=ACCENT_WATCH, width=0)
+        self._upd_bar_fill_id = bar_canvas.create_rectangle(0, 0, 0, 9, fill=CRIMSON_TOP, width=0)
 
         progress_lbl = tk.Label(
             bar_frame,
             text="",
             bg=BG_CARD,
-            fg=TEXT_MUTED,
+            fg=TEXT_GOLD,
             font=(self._mono_font, 8),
             anchor="e",
         )
@@ -1276,42 +1315,32 @@ class AppGUI:
         btn_row = tk.Frame(card, bg=BG_CARD)
         btn_row.pack(side=tk.BOTTOM, fill=tk.X, pady=(10, 0))
 
-        btn_close = tk.Button(
+        btn_close = CraftButton(
             btn_row,
             text="Kapat",
             command=self._close_updater,
-            bg=BG_CONTROL,
-            fg=TEXT_PRIMARY,
-            activebackground=BG_CONTROL_ACT,
-            activeforeground="#FFFFFF",
+            style="steel",
+            height=32,
+            width=96,
             font=(self._ui_font, 9, "bold"),
-            relief=tk.FLAT,
-            bd=0,
-            padx=16,
-            pady=7,
-            cursor="hand2",
-            highlightthickness=1,
-            highlightbackground=BORDER_FOCUS,
+            cut=6,
+            parent_bg=BG_CARD,
+            rivets=False,
         )
         btn_close.pack(side=tk.RIGHT)
-        self._bind_hover(btn_close, BG_CONTROL, BG_CONTROL_HOV)
 
-        btn_action = tk.Button(
+        btn_action = CraftButton(
             btn_row,
             text="İndir",
             command=self._on_updater_action,
-            bg=ACCENT_START,
-            fg="#FFFFFF",
-            activebackground=ACCENT_START_ACT,
-            activeforeground="#FFFFFF",
+            style="crimson",
+            height=32,
+            width=110,
             font=(self._ui_font, 9, "bold"),
-            relief=tk.FLAT,
-            bd=0,
-            padx=18,
-            pady=7,
-            cursor="hand2",
+            cut=6,
+            parent_bg=BG_CARD,
+            rivets=True,
         )
-        self._bind_hover(btn_action, ACCENT_START, ACCENT_START_HOV)
 
         self._upd_widgets = {
             "badge": badge,
@@ -1365,9 +1394,9 @@ class AppGUI:
         canvas = self._upd_widgets.get("bar_canvas")
         if not isinstance(canvas, tk.Canvas) or self._upd_bar_fill_id is None:
             return
-        w = max(1, canvas.winfo_width() or 366)
+        w = max(1, canvas.winfo_width() or 380)
         x2 = int(round(max(0.0, min(1.0, frac)) * w))
-        canvas.coords(self._upd_bar_fill_id, 0, 0, x2, 10)
+        canvas.coords(self._upd_bar_fill_id, 0, 0, x2, 11)
         canvas.itemconfigure(self._upd_bar_fill_id, fill=color)
 
     def _animate_updater_bar(self) -> None:
@@ -1378,8 +1407,8 @@ class AppGUI:
             return
         canvas = self._upd_widgets.get("bar_canvas")
         if isinstance(canvas, tk.Canvas) and self._upd_bar_fill_id is not None:
-            w = max(1, canvas.winfo_width() or 366)
-            seg = max(48, int(w * 0.28))
+            w = max(1, canvas.winfo_width() or 380)
+            seg = max(50, int(w * 0.28))
             step = 0.045
             self._upd_anim_pos += step * self._upd_anim_dir
             if self._upd_anim_pos >= 1.0:
@@ -1389,8 +1418,8 @@ class AppGUI:
                 self._upd_anim_pos = 0.0
                 self._upd_anim_dir = 1.0
             x1 = int(round(self._upd_anim_pos * max(1, w - seg)))
-            canvas.coords(self._upd_bar_fill_id, x1, 0, x1 + seg, 10)
-            canvas.itemconfigure(self._upd_bar_fill_id, fill=ACCENT_WATCH)
+            canvas.coords(self._upd_bar_fill_id, x1, 0, x1 + seg, 11)
+            canvas.itemconfigure(self._upd_bar_fill_id, fill=BORDER_GOLD)
         self._upd_anim_after = self.root.after(30, self._animate_updater_bar)
 
     def _set_updater_state(
@@ -1417,18 +1446,15 @@ class AppGUI:
         w["desc_lbl"].configure(text=desc)  # type: ignore[call-arg]
 
         notes_box = w["notes_box"]
+        bar_frame = w["bar_frame"]
+        notes_box.pack_forget()
+        bar_frame.pack_forget()
         if notes:
             w["notes_lbl"].configure(text=notes)  # type: ignore[call-arg]
             notes_box.pack(fill=tk.X, pady=(0, 8))
-        else:
-            notes_box.pack_forget()
-
-        bar_frame = w["bar_frame"]
         if show_bar:
             w["progress_lbl"].configure(text=progress_txt)  # type: ignore[call-arg]
             bar_frame.pack(fill=tk.X, pady=(2, 0))
-        else:
-            bar_frame.pack_forget()
 
         btn_action = w["btn_action"]
         if action_txt:
@@ -1440,11 +1466,10 @@ class AppGUI:
         btn_close = w["btn_close"]
         btn_close.configure(text=close_txt, state=tk.NORMAL if close_enabled else tk.DISABLED)  # type: ignore[call-arg]
 
-        # Adjust dialog size neatly so no state is clipped at any DPI or note length
         try:
             self._upd_win.update_idletasks()
-            base_w = 456
-            base_h = 296 if notes else 246
+            base_w = 468
+            base_h = 304 if notes else 256
             target_w = max(base_w, self._upd_win.winfo_reqwidth())
             target_h = max(base_h, self._upd_win.winfo_reqheight() + 8)
             rx = self._upd_win.winfo_x()
@@ -1513,7 +1538,7 @@ class AppGUI:
             action_txt=None,
             close_txt="İptal",
         )
-        self._set_updater_bar(0.0, ACCENT_START)
+        self._set_updater_bar(0.0, CRIMSON_TOP)
 
         def _progress(downloaded: int, total: int, stage: str) -> None:
             self._upd_queue.put(("progress", downloaded, total, stage))
@@ -1592,10 +1617,10 @@ class AppGUI:
                         p_txt = f"%{pct}  ({downloaded / 1048576:.1f} / {total / 1048576:.1f} MB)"
                     else:
                         p_txt = f"%{pct}  ({downloaded / 1024:.0f} / {total / 1024:.0f} KB)"
-                    self._set_updater_bar(frac, ACCENT_START)
+                    self._set_updater_bar(frac, CRIMSON_TOP)
                 else:
                     p_txt = f"{stage} ({downloaded / 1024:.0f} KB)"
-                    self._set_updater_bar(0.5, ACCENT_WATCH)
+                    self._set_updater_bar(0.5, BORDER_GOLD)
                 if self._upd_widgets:
                     self._upd_widgets["progress_lbl"].configure(text=p_txt)  # type: ignore[call-arg]
             elif kind == "download_done":
@@ -1615,7 +1640,7 @@ class AppGUI:
                     close_txt="Bekleyin",
                     close_enabled=False,
                 )
-                self._set_updater_bar(1.0, ACCENT_START)
+                self._set_updater_bar(1.0, CRIMSON_TOP)
                 try:
                     launch_apply_and_restart(temp_dir, stage_dir, deps_changed=bool(deps_changed))
                 except Exception as exc:
@@ -1654,16 +1679,50 @@ class AppGUI:
         if keep_polling:
             self._upd_poll_after = self.root.after(50, self._poll_updater_events)
 
+    # =========================================================================
+    # Debugger Logging & Preview Rendering
+    # =========================================================================
+
     @staticmethod
     def _classify_debug_tag(line: str) -> str:
         low = line.lower()
-        if any(k in low for k in ("bırakıldı", "başkası", "durduruldu", "alarm", "yanlış cevap", "kapanmadı", "anlaşılamadı", "bulunamadı", "çözülemedi", "hata", "öne getirilemedi")):
+        if any(
+            k in low
+            for k in (
+                "bırakıldı",
+                "başkası",
+                "durduruldu",
+                "alarm",
+                "yanlış cevap",
+                "kapanmadı",
+                "anlaşılamadı",
+                "bulunamadı",
+                "çözülemedi",
+                "hata",
+                "öne getirilemedi",
+            )
+        ):
             return "err"
         if any(k in low for k in ("kırıldı", "hasar başladı", "çözüldü")):
             return "ok"
-        if any(k in low for k in ("seçildi", "görüldü", "hedef", "bot kontrol algılandı", "tekrar deneniyor", "temizleniyor")):
+        if any(
+            k in low
+            for k in ("seçildi", "görüldü", "hedef", "bot kontrol algılandı", "tekrar deneniyor", "temizleniyor")
+        ):
             return "warn"
-        if any(k in low for k in ("başlatıldı", "başladı", "yürünüyor", "yürüme", "tıklanıyor", "sürükleniyor", "çevriliyor", "tuşlara basılıyor")):
+        if any(
+            k in low
+            for k in (
+                "başlatıldı",
+                "başladı",
+                "yürünüyor",
+                "yürüme",
+                "tıklanıyor",
+                "sürükleniyor",
+                "çevriliyor",
+                "tuşlara basılıyor",
+            )
+        ):
             return "info"
         return "dim"
 
@@ -1714,13 +1773,39 @@ class AppGUI:
         except Exception:
             pass
 
+    def _draw_idle_emblem(self, w: int, h: int) -> None:
+        for oid in self._placeholder_emblem_ids:
+            self.preview_canvas.delete(oid)
+        self._placeholder_emblem_ids.clear()
+        cx, cy = w // 2, h // 2 - 46
+        # Subtle geometric Metin2-inspired crimson/bronze crest above idle title
+        self._placeholder_emblem_ids.append(
+            self.preview_canvas.create_polygon(
+                cx, cy - 22, cx + 22, cy, cx, cy + 22, cx - 22, cy,
+                fill="#170E11", outline=BORDER_GOLD_DIM, width=1,
+            )
+        )
+        self._placeholder_emblem_ids.append(
+            self.preview_canvas.create_polygon(
+                cx, cy - 13, cx + 13, cy, cx, cy + 13, cx - 13, cy,
+                fill=CRIMSON_BOT, outline=BORDER_GOLD, width=1,
+            )
+        )
+        self._placeholder_emblem_ids.append(
+            self.preview_canvas.create_line(cx - 88, cy, cx - 30, cy, fill="#332227", width=1)
+        )
+        self._placeholder_emblem_ids.append(
+            self.preview_canvas.create_line(cx + 30, cy, cx + 88, cy, fill="#332227", width=1)
+        )
+
     def _recenter_placeholder(self, event=None) -> None:
         w = max(1, self.preview_canvas.winfo_width())
         h = max(1, self.preview_canvas.winfo_height())
         if self._photo is None and self._placeholder_id is not None:
+            self._draw_idle_emblem(w, h)
             if self._placeholder_title_id is not None:
-                self.preview_canvas.coords(self._placeholder_title_id, w // 2, h // 2 - 14)
-            self.preview_canvas.coords(self._placeholder_id, w // 2, h // 2 + 16)
+                self.preview_canvas.coords(self._placeholder_title_id, w // 2, h // 2 + 4)
+            self.preview_canvas.coords(self._placeholder_id, w // 2, h // 2 + 32)
         elif self._last_preview_pil is not None and self._canvas_img_id is not None and w > 40 and h > 40:
             self._draw_preview_pil(self._last_preview_pil, w, h)
 
@@ -1734,6 +1819,7 @@ class AppGUI:
         self._photo = ImageTk.PhotoImage(fitted)
         if self._canvas_img_id is None:
             self.preview_canvas.delete("all")
+            self._placeholder_emblem_ids.clear()
             self._placeholder_id = None
             self._placeholder_title_id = None
             self._canvas_img_id = self.preview_canvas.create_image(
@@ -1743,30 +1829,13 @@ class AppGUI:
             self.preview_canvas.coords(self._canvas_img_id, cw // 2, ch // 2)
             self.preview_canvas.itemconfigure(self._canvas_img_id, image=self._photo)
 
+    # =========================================================================
+    # Config & Control Handlers
+    # =========================================================================
+
     def _current_map_profile(self) -> str:
         cur = str(getattr(self.config, "map_profile", "sohan") or "sohan").strip().lower()
         return cur if cur in ALLOWED_MAP_PROFILES else "sohan"
-
-    def _refresh_map_buttons(self) -> None:
-        selected = self._current_map_profile()
-        for prof_key, btn in self._map_buttons.items():
-            if prof_key == selected:
-                btn.configure(bg=ACCENT_START, fg="#FFFFFF")
-            else:
-                btn.configure(bg=SEG_IDLE_BG, fg=TEXT_MUTED)
-
-    def _on_map_btn_hover(self, prof_key: str, entering: bool) -> None:
-        btn = self._map_buttons.get(prof_key)
-        if btn is None:
-            return
-        selected = self._current_map_profile()
-        if prof_key == selected:
-            btn.configure(bg=ACCENT_START_HOV if entering else ACCENT_START, fg="#FFFFFF")
-        else:
-            btn.configure(
-                bg=SEG_IDLE_HOV if entering else SEG_IDLE_BG,
-                fg=TEXT_PRIMARY if entering else TEXT_MUTED,
-            )
 
     def _on_select_map_profile(self, prof_key: str) -> None:
         if prof_key not in ALLOWED_MAP_PROFILES:
@@ -1781,32 +1850,30 @@ class AppGUI:
                     self.config.save()
                 except Exception:
                     pass
-        self._refresh_map_buttons()
+        if hasattr(self, "map_seg"):
+            self.map_seg.set_selected(prof_key)
 
     def _current_max_distance_int(self) -> int:
         cur = int(round(float(getattr(self.config, "max_metin_distance_m", 20.0))))
         return cur if cur in ALLOWED_MAX_DISTANCES else 20
 
-    def _refresh_distance_buttons(self) -> None:
-        selected = self._current_max_distance_int()
-        for d_val, btn in self._dist_buttons.items():
-            if d_val == selected:
-                btn.configure(bg=ACCENT_START, fg="#FFFFFF")
-            else:
-                btn.configure(bg=SEG_IDLE_BG, fg=TEXT_MUTED)
-
-    def _on_dist_btn_hover(self, d_val: int, entering: bool) -> None:
-        btn = self._dist_buttons.get(d_val)
-        if btn is None:
+    def _on_select_max_distance(self, dist_m: int) -> None:
+        if dist_m not in ALLOWED_MAX_DISTANCES:
             return
-        selected = self._current_max_distance_int()
-        if d_val == selected:
-            btn.configure(bg=ACCENT_START_HOV if entering else ACCENT_START, fg="#FFFFFF")
-        else:
-            btn.configure(
-                bg=SEG_IDLE_HOV if entering else SEG_IDLE_BG,
-                fg=TEXT_PRIMARY if entering else TEXT_MUTED,
-            )
+        new_val = float(dist_m)
+        prev_val = float(getattr(self.config, "max_metin_distance_m", 20.0))
+        self.config.max_metin_distance_m = new_val
+        if hasattr(self, "engine") and self.engine is not None:
+            self.engine.config.max_metin_distance_m = new_val
+            if abs(new_val - prev_val) > 0.1:
+                self.engine._dbg(f"Menzil sınırı: {dist_m}m")
+        if hasattr(self, "dist_seg"):
+            self.dist_seg.set_selected(dist_m)
+        if self._persist_config:
+            try:
+                self.config.save()
+            except Exception:
+                pass
 
     @staticmethod
     def _fmt_num(val: float) -> str:
@@ -1819,8 +1886,8 @@ class AppGUI:
             textvariable=var,
             width=width,
             bg=SEG_TRACK_BG,
-            fg=TEXT_PRIMARY,
-            insertbackground=TEXT_PRIMARY,
+            fg=TEXT_GOLD,
+            insertbackground=BORDER_GOLD_HI,
             disabledbackground=BG_INSET,
             disabledforeground=TEXT_MUTED,
             font=(self._mono_font, 8, "bold"),
@@ -1828,8 +1895,8 @@ class AppGUI:
             relief=tk.FLAT,
             bd=0,
             highlightthickness=1,
-            highlightbackground=BORDER_FOCUS,
-            highlightcolor=ACCENT_START,
+            highlightbackground="#4A362C",
+            highlightcolor=BORDER_GOLD,
         )
         return ent
 
@@ -1875,60 +1942,30 @@ class AppGUI:
         entry.bind("<FocusOut>", lambda _e: _apply(normalize=True))
         entry.bind("<Return>", lambda _e: (_apply(normalize=True), self.root.focus_set()))
 
-    def _on_select_max_distance(self, dist_m: int) -> None:
-        if dist_m not in ALLOWED_MAX_DISTANCES:
+    def _update_alarm_controls(self) -> None:
+        if hasattr(self, "chk_alarm_sound"):
+            self.chk_alarm_sound.set_checked(bool(self.config.alarm_sound_enabled))
+        if not hasattr(self, "btn_alarm_mute"):
             return
-        new_val = float(dist_m)
-        prev_val = float(getattr(self.config, "max_metin_distance_m", 20.0))
-        self.config.max_metin_distance_m = new_val
-        if hasattr(self, "engine") and self.engine is not None:
-            self.engine.config.max_metin_distance_m = new_val
-            if abs(new_val - prev_val) > 0.1:
-                self.engine._dbg(f"Menzil sınırı: {dist_m}m")
-        self._refresh_distance_buttons()
+        if self.engine.guard.is_alarm_ringing:
+            self.btn_alarm_mute.set_style("alarm", text="Farkettim (Num4)")
+        elif self.engine.mode == "PAUSED_ALARM":
+            self.btn_alarm_mute.set_style("amber", text="Susturuldu")
+        elif self.engine.guard.triggered:
+            self.btn_alarm_mute.set_style("alarm", text="Farkettim (Num4)")
+        else:
+            self.btn_alarm_mute.set_style("subtle", text="Sustur (Num4)")
+
+    def _on_alarm_sound_checkbox(self, enabled: bool) -> None:
+        self.config.alarm_sound_enabled = bool(enabled)
         if self._persist_config:
             try:
                 self.config.save()
             except Exception:
                 pass
-
-    def _update_alarm_sound_button(self) -> None:
-        if self.engine.guard.is_alarm_ringing:
-            self.btn_alarm_main._normal_bg = ACCENT_ALARM_BG  # type: ignore[attr-defined]
-            self.btn_alarm_main._hover_bg = "#DC2626"         # type: ignore[attr-defined]
-            self.btn_alarm_main.configure(
-                text="Alarmı Sustur   (Num4)", bg=ACCENT_ALARM_BG, fg="#FFFFFF"
-            )
-        elif self.engine.mode == "PAUSED_ALARM":
-            self.btn_alarm_main._normal_bg = ACCENT_ALARM_OFF      # type: ignore[attr-defined]
-            self.btn_alarm_main._hover_bg = ACCENT_ALARM_OFF_HOV   # type: ignore[attr-defined]
-            self.btn_alarm_main.configure(
-                text="Ses Susturuldu (Çözünce Devam)", bg=ACCENT_ALARM_OFF, fg=TEXT_PRIMARY
-            )
-        elif self.engine.guard.triggered:
-            self.btn_alarm_main._normal_bg = ACCENT_ALARM_BG  # type: ignore[attr-defined]
-            self.btn_alarm_main._hover_bg = "#DC2626"         # type: ignore[attr-defined]
-            self.btn_alarm_main.configure(
-                text="Alarmı Sustur   (Num4)", bg=ACCENT_ALARM_BG, fg="#FFFFFF"
-            )
-        elif self.config.alarm_sound_enabled:
-            self.btn_alarm_main._normal_bg = ACCENT_ALARM_ON      # type: ignore[attr-defined]
-            self.btn_alarm_main._hover_bg = ACCENT_ALARM_ON_HOV   # type: ignore[attr-defined]
-            self.btn_alarm_main.configure(
-                text="Alarm Sesi: Açık   (Num4 Sustur)", bg=ACCENT_ALARM_ON, fg="#ECFDF5"
-            )
-        else:
-            self.btn_alarm_main._normal_bg = ACCENT_ALARM_OFF      # type: ignore[attr-defined]
-            self.btn_alarm_main._hover_bg = ACCENT_ALARM_OFF_HOV   # type: ignore[attr-defined]
-            self.btn_alarm_main.configure(
-                text="Alarm Sesi: Kapalı", bg=ACCENT_ALARM_OFF, fg=TEXT_SECONDARY
-            )
-
-    def _on_alarm_main_click(self) -> None:
-        if self.engine.guard.triggered or self.engine.guard.is_alarm_ringing or self.engine.mode == "PAUSED_ALARM":
-            self._on_silence_alarm()
-        else:
-            self._on_toggle_alarm_sound()
+        if not enabled and self.engine.guard.is_alarm_ringing:
+            self.engine.guard.mute_sound_only()
+        self._update_alarm_controls()
 
     def _refresh_windows(self, initial: bool = False) -> None:
         all_wins = list_open_windows(exclude_hwnd=self._gui_root_hwnd())
@@ -1955,38 +1992,14 @@ class AppGUI:
     def _update_transport_buttons(self, mode: str) -> None:
         if hasattr(self, "btn_farm_toggle"):
             if mode == "FARMING":
-                self.btn_farm_toggle._normal_bg = ACCENT_STOP      # type: ignore[attr-defined]
-                self.btn_farm_toggle._hover_bg = ACCENT_STOP_HOV   # type: ignore[attr-defined]
-                self.btn_farm_toggle.configure(
-                    text="Durdur   (Num8)",
-                    bg=ACCENT_STOP,
-                    activebackground=ACCENT_STOP_ACT,
-                )
+                self.btn_farm_toggle.set_style("stop", text="■  Durdur (Num8)")
             else:
-                self.btn_farm_toggle._normal_bg = ACCENT_START     # type: ignore[attr-defined]
-                self.btn_farm_toggle._hover_bg = ACCENT_START_HOV  # type: ignore[attr-defined]
-                self.btn_farm_toggle.configure(
-                    text="Başlat   (Num7)",
-                    bg=ACCENT_START,
-                    activebackground=ACCENT_START_ACT,
-                )
+                self.btn_farm_toggle.set_style("crimson", text="▶  Başlat (Num7)")
         if hasattr(self, "btn_watch"):
             if mode == "WATCH_ONLY":
-                self.btn_watch._normal_bg = ACCENT_WATCH_STOP      # type: ignore[attr-defined]
-                self.btn_watch._hover_bg = ACCENT_WATCH_STOP_HOV   # type: ignore[attr-defined]
-                self.btn_watch.configure(
-                    text="İzlemeyi Durdur   (Num9)",
-                    bg=ACCENT_WATCH_STOP,
-                    activebackground=ACCENT_WATCH_STOP_ACT,
-                )
+                self.btn_watch.set_style("amber", text="■  Durdur (Num9)")
             else:
-                self.btn_watch._normal_bg = ACCENT_WATCH           # type: ignore[attr-defined]
-                self.btn_watch._hover_bg = ACCENT_WATCH_HOV        # type: ignore[attr-defined]
-                self.btn_watch.configure(
-                    text="İzle   (Num9)",
-                    bg=ACCENT_WATCH,
-                    activebackground=ACCENT_WATCH_ACT,
-                )
+                self.btn_watch.set_style("steel", text="◆  Önizleme (Num9)")
 
     def _on_start(self) -> None:
         if (
@@ -2025,7 +2038,7 @@ class AppGUI:
 
     def _on_toggle_watch(self) -> None:
         if self.engine.mode == "WATCH_ONLY":
-            self._on_stop(reason="İzleme durduruldu (Num9 ile tekrar başlatabilirsiniz).")
+            self._on_stop(reason="Önizleme durduruldu (Num9 ile tekrar başlatabilirsiniz).")
         else:
             self._on_watch()
 
@@ -2033,17 +2046,14 @@ class AppGUI:
         self.engine.silence_alarm()
         self._last_banner_key = ("", "", False)
         self._update_banner(self.engine.mode, self.engine.sub_state)
-        self._update_alarm_sound_button()
-
-    def _on_toggle_alarm_sound(self) -> None:
-        self.config.alarm_sound_enabled = not self.config.alarm_sound_enabled
-        self.config.save()
-        if not self.config.alarm_sound_enabled:
-            self.engine.guard.acknowledge_and_reset(snooze_sec=0.0)
-        self._update_alarm_sound_button()
+        self._update_alarm_controls()
 
     def _on_test_alarm(self) -> None:
         self.engine.guard.play_test_beep()
+
+    # =========================================================================
+    # Snapshot Polling, Live Status Deck & Hotkeys
+    # =========================================================================
 
     def _enqueue_snapshot(self, snap: EngineSnapshot) -> None:
         try:
@@ -2110,7 +2120,7 @@ class AppGUI:
             elif self._last_banner_key and self._last_banner_key[0] == "QA_SOLVING":
                 self._update_banner(self.engine.mode, self.engine.sub_state)
 
-        # Keep Bot Control Log & Bot Counter live even while QA is mid-solve (no frame snapshots during QA)
+        # Keep Bot Control Log & Bot Counter live even while QA is mid-solve
         if self._dbg_win is not None and self._dbg_win.winfo_exists():
             if "bot_count" in self._dbg_vars:
                 bc_txt = self.engine.stats.bot_count_text()
@@ -2127,25 +2137,28 @@ class AppGUI:
             ringing = self.engine.guard.is_alarm_ringing
             if ringing:
                 self._alarm_blink = not self._alarm_blink
-                bg = ACCENT_ALARM_BG if self._alarm_blink else ACCENT_ALARM_DIM
-                msg = f"{detail[:55]}  —  Sustur: Num4"
+                bg = BANNER_ALARM_BG if self._alarm_blink else BANNER_ALARM_DIM
+                msg = f"{detail[:58]}  —  Sustur: Num4"
                 pill_txt = "ALARM"
             else:
                 self._alarm_blink = False
-                bg = ACCENT_ALARM_DIM
-                msg = "Ses susturuldu — çözünce otomatik devam eder (İptal: Num8)"
+                bg = BANNER_ALARM_DIM
+                msg = "Ses susturuldu — elle tamamlayınca otomatik devam eder (İptal: Num8)"
                 pill_txt = "BEKLİYOR"
             key = (mode, msg, ringing, self._alarm_blink)
             if key == self._last_banner_key:
                 return
             self._last_banner_key = key
-            self.banner_frame.configure(bg=bg, highlightbackground="#FCA5A5")
+            self.banner_frame.configure(bg=bg, highlightbackground="#E06666")
             self.status_dot.configure(bg=bg)
-            self.status_dot.itemconfigure(self._status_dot_oval, fill="#FFFFFF")
-            self.mode_pill.configure(text=pill_txt, bg=PILL_ALARM_BG, fg=PILL_ALARM_FG)
-            self.banner_label.configure(bg=bg, fg="#FFFFFF", text=msg)
+            self.status_dot.itemconfigure(self._status_dot_oval, fill=DOT_ALARM)
+            self.status_dot.itemconfigure(self._status_dot_ring, outline="#FCA5A5")
+            self.mode_pill.configure(
+                text=pill_txt, bg=PILL_ALARM_BG, fg=PILL_ALARM_FG, highlightbackground="#B9383E"
+            )
+            self.banner_label.configure(bg=bg, fg="#FFF5F5", text=msg)
             self._update_transport_buttons(mode)
-            self._update_alarm_sound_button()
+            self._update_alarm_controls()
             return
 
         key = (mode, detail, self.config.alarm_sound_enabled)
@@ -2153,32 +2166,48 @@ class AppGUI:
             return
         self._last_banner_key = key
 
-        self.banner_frame.configure(bg=BG_CARD, highlightbackground=BORDER_SUBTLE)
-        self.status_dot.configure(bg=BG_CARD)
         if mode == "QA_SOLVING":
-            self.banner_frame.configure(bg="#2A2212", highlightbackground="#D97706")
-            self.status_dot.configure(bg="#2A2212")
-            self.status_dot.itemconfigure(self._status_dot_oval, fill="#FBBF24")
-            self.mode_pill.configure(text="BOT ÇÖZÜLÜYOR", bg="#4A3512", fg="#FCD34D")
-            self.banner_label.configure(bg="#2A2212", fg="#FEF3C7", text=detail)
+            self.banner_frame.configure(bg=BANNER_QA_BG, highlightbackground=BORDER_GOLD)
+            self.status_dot.configure(bg=BANNER_QA_BG)
+            self.status_dot.itemconfigure(self._status_dot_oval, fill=DOT_QA)
+            self.status_dot.itemconfigure(self._status_dot_ring, outline=BORDER_GOLD_HI)
+            self.mode_pill.configure(
+                text="BOT ÇÖZÜLÜYOR", bg=PILL_QA_BG, fg=PILL_QA_FG, highlightbackground=BORDER_GOLD
+            )
+            self.banner_label.configure(bg=BANNER_QA_BG, fg="#FEF3C7", text=detail)
         elif mode == "FARMING":
+            self.banner_frame.configure(bg=BG_INSET, highlightbackground="#254C3A")
+            self.status_dot.configure(bg=BG_INSET)
             self.status_dot.itemconfigure(self._status_dot_oval, fill=DOT_RUN)
-            self.mode_pill.configure(text="ÇALIŞIYOR", bg=PILL_RUN_BG, fg=PILL_RUN_FG)
-            self.banner_label.configure(bg=BG_CARD, fg=TEXT_PRIMARY, text=detail)
+            self.status_dot.itemconfigure(self._status_dot_ring, outline="#2A7B56")
+            self.mode_pill.configure(
+                text="ÇALIŞIYOR", bg=PILL_RUN_BG, fg=PILL_RUN_FG, highlightbackground="#245C42"
+            )
+            self.banner_label.configure(bg=BG_INSET, fg=TEXT_PRIMARY, text=detail)
         elif mode == "WATCH_ONLY":
+            self.banner_frame.configure(bg=BG_INSET, highlightbackground=BORDER_GOLD_DIM)
+            self.status_dot.configure(bg=BG_INSET)
             self.status_dot.itemconfigure(self._status_dot_oval, fill=DOT_WATCH)
-            self.mode_pill.configure(text="İZLEME", bg=PILL_WATCH_BG, fg=PILL_WATCH_FG)
-            self.banner_label.configure(bg=BG_CARD, fg=TEXT_PRIMARY, text=detail)
+            self.status_dot.itemconfigure(self._status_dot_ring, outline=BORDER_GOLD)
+            self.mode_pill.configure(
+                text="ÖNİZLEME", bg=PILL_WATCH_BG, fg=PILL_WATCH_FG, highlightbackground=BORDER_GOLD_DIM
+            )
+            self.banner_label.configure(bg=BG_INSET, fg=TEXT_PRIMARY, text=detail)
         else:
+            self.banner_frame.configure(bg=BG_INSET, highlightbackground="#332328")
+            self.status_dot.configure(bg=BG_INSET)
             self.status_dot.itemconfigure(self._status_dot_oval, fill=DOT_IDLE)
-            self.mode_pill.configure(text="HAZIR", bg=PILL_IDLE_BG, fg=TEXT_SECONDARY)
+            self.status_dot.itemconfigure(self._status_dot_ring, outline=BORDER_GOLD_DIM)
+            self.mode_pill.configure(
+                text="HAZIR", bg=PILL_IDLE_BG, fg=PILL_IDLE_FG, highlightbackground="#3D2C31"
+            )
             self.banner_label.configure(
-                bg=BG_CARD,
+                bg=BG_INSET,
                 fg=TEXT_SECONDARY,
-                text="Sistem hazır — pencere seçip Başlat (Num7) veya İzle (Num9) ile devam edin",
+                text="Sistem hazır — pencere seçip Başlat (Num7) veya Önizleme (Num9) ile devam edin",
             )
         self._update_transport_buttons(self.engine.mode if mode == "QA_SOLVING" else mode)
-        self._update_alarm_sound_button()
+        self._update_alarm_controls()
 
     def _render_snapshot(self, snap: EngineSnapshot) -> None:
         qa_live = getattr(self.engine.guard, "qa_active_status", "")
@@ -2197,7 +2226,7 @@ class AppGUI:
         fps_str = f"{snap.fps:.1f}" if snap.fps > 0 else "—"
         elapsed_str = self.engine.stats.elapsed_hhmm()
         stones_str = self.engine.stats.stones_text_per_min()
-        self._t_state_var.set(snap.sub_state[:24])
+        self._t_state_var.set(snap.sub_state[:28])
         self._t_elapsed_var.set(elapsed_str)
         self._t_stones_var.set(stones_str)
         self._t_coord_var.set(coord_str)

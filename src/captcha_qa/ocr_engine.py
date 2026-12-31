@@ -46,12 +46,48 @@ class OCREngine:
             cls._instance._init_engine()
         return cls._instance
 
+    @staticmethod
+    def _can_use_cuda() -> bool:
+        """CUDA DLL'leri (cuBLAS/cuDNN) yüklüyse True döner; yoksa CPU'ya sessizce düşer."""
+        try:
+            import ctypes
+            import onnxruntime as ort
+            if "CUDAExecutionProvider" not in ort.get_available_providers():
+                return False
+            # src.detectors henüz import edilmediyse torch/lib DLL yolunu kaydetmeyi dene
+            try:
+                import os
+                import importlib.util
+                from pathlib import Path
+                spec = importlib.util.find_spec("torch")
+                if spec and spec.submodule_search_locations:
+                    torch_lib = Path(next(iter(spec.submodule_search_locations))) / "lib"
+                    if torch_lib.is_dir():
+                        os.add_dll_directory(str(torch_lib))
+                        os.environ["PATH"] = str(torch_lib) + os.pathsep + os.environ.get("PATH", "")
+            except Exception:
+                pass
+            ctypes.WinDLL("cublasLt64_12.dll")
+            return True
+        except Exception:
+            return False
+
     def _init_engine(self) -> None:
         try:
             from rapidocr import RapidOCR
+            use_cuda = self._can_use_cuda()
+            if use_cuda:
+                try:
+                    eng = RapidOCR(params={"EngineConfig.onnxruntime.use_cuda": True})
+                    self._engine = eng
+                    self._kind = "rapidocr"
+                    logger.info("RapidOCR engine initialized (CUDA GPU)")
+                    return
+                except Exception as cuda_exc:
+                    logger.warning("RapidOCR CUDA başlatılamadı, CPU'ya düşülüyor: %s", cuda_exc)
             self._engine = RapidOCR()
             self._kind = "rapidocr"
-            logger.info("RapidOCR engine initialized")
+            logger.info("RapidOCR engine initialized (CPU)")
             return
         except Exception as exc:  # ImportError veya model hatası
             logger.warning("RapidOCR başlatılamadı: %s", exc)

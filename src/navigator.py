@@ -106,6 +106,7 @@ class MinimapCoordReader:
 
     def __init__(self) -> None:
         self._templates: list[tuple[str, np.ndarray]] = []
+        self._cached_line: Optional[tuple[int, int, int, int, int, int]] = None
         for key, rows in _RAW_DIGITS.items():
             arr = np.array([[1.0 if ch == "#" else 0.0 for ch in r] for r in rows], dtype=np.float32)
             norm = cv2.resize(arr, (6, 8), interpolation=cv2.INTER_LINEAR)
@@ -122,22 +123,12 @@ class MinimapCoordReader:
                 best_d = digit
         return best_d, best_err
 
-    def read(
-        self, frame_bgr: np.ndarray
-    ) -> tuple[Optional[tuple[int, int]], Optional[tuple[int, int]]]:
-        """Return ((world_x, world_y), (minimap_cx, minimap_cy)) or (None, None) if unreadable."""
-        if frame_bgr is None or frame_bgr.size == 0:
-            return None, None
-        h, w = frame_bgr.shape[:2]
-        if w < 400 or h < 300:
-            return None, None
-
-        x1 = max(0, w - max(220, int(260 * (w / 1920.0))))
-        x2 = max(x1 + 1, w - 4)
-        y1 = max(55, int(h * 0.07))
-        y2 = min(h, max(340, int(h * 0.35)))
-        if (x2 - x1) < 40 or (y2 - y1) < 20:
-            return None, None
+    def _read_roi(
+        self, frame_bgr: np.ndarray, x1: int, y1: int, x2: int, y2: int
+    ) -> Optional[tuple[tuple[int, int], tuple[int, int], tuple[int, int, int, int]]]:
+        h = frame_bgr.shape[0]
+        if (x2 - x1) < 40 or (y2 - y1) < 12:
+            return None
 
         roi = frame_bgr[y1:y2, x1:x2]
         b, g, r = cv2.split(roi)
@@ -147,7 +138,7 @@ class MinimapCoordReader:
 
         num_l, labels, stats, _ = cv2.connectedComponentsWithStats(white)
         if num_l <= 3:
-            return None, None
+            return None
 
         comps: list[tuple[int, int, int, int, int]] = []
         for idx in range(1, num_l):
@@ -198,9 +189,53 @@ class MinimapCoordReader:
             if 0 <= wx <= 1536 and 0 <= wy <= 1536:
                 mm_cx = x1 + cx
                 mm_cy = max(45, y1 + cy - 110)
-                return (wx, wy), (mm_cx, mm_cy)
+                min_ly = min(d[1] for d in left_d + right_d)
+                max_ly = max(d[1] + d[3] for d in left_d + right_d)
+                min_lx = min(d[0] for d in left_d)
+                max_lx = max(d[0] + d[2] for d in right_d)
+                return (wx, wy), (mm_cx, mm_cy), (x1 + min_lx, y1 + min_ly, x1 + max_lx, y1 + max_ly)
 
-        return None, None
+        return None
+
+    def read(
+        self, frame_bgr: np.ndarray
+    ) -> tuple[Optional[tuple[int, int]], Optional[tuple[int, int]]]:
+        """Return ((world_x, world_y), (minimap_cx, minimap_cy)) or (None, None) if unreadable."""
+        if frame_bgr is None or frame_bgr.size == 0:
+            return None, None
+        h, w = frame_bgr.shape[:2]
+        if w < 400 or h < 300:
+            return None, None
+
+        # Hızlı yol: daha önce koordinatın okunduğu dar satırı önce tara (~0.2-0.4 ms)
+        cached = self._cached_line
+        if cached is not None and cached[0] == w and cached[1] == h:
+            _, _, cx1, cy1, cx2, cy2 = cached
+            hit = self._read_roi(frame_bgr, cx1, cy1, cx2, cy2)
+            if hit is not None:
+                return hit[0], hit[1]
+            self._cached_line = None
+
+        x1 = max(0, w - max(220, int(260 * (w / 1920.0))))
+        x2 = max(x1 + 1, w - 4)
+        y1 = max(55, int(h * 0.07))
+        y2 = min(h, max(340, int(h * 0.35)))
+        if (x2 - x1) < 40 or (y2 - y1) < 20:
+            return None, None
+
+        hit = self._read_roi(frame_bgr, x1, y1, x2, y2)
+        if hit is None:
+            return None, None
+        coords, mm_pos, (ax1, ay1, ax2, ay2) = hit
+        self._cached_line = (
+            w,
+            h,
+            x1,
+            max(0, ay1 - 5),
+            x2,
+            min(h, ay2 + 5),
+        )
+        return coords, mm_pos
 
 
 class MapNavigator:

@@ -1392,43 +1392,45 @@ class BotCheckGuard:
                 # 1b) "Yanlış cevap, yeni soru." + "Geri al" durumu:
                 # Alfa2'de "Yanlış cevap" yazısı yeni soruda da ekranda kalabilir ve
                 # "Geri al" yalnızca daha önce tıklanmış sarı sıra rozetlerini (1, 2...) siler.
-                # Bu yüzden rozet yoksa (veya tıklama rozet sayısını düşürmüyorsa) 'Geri al'a
-                # basmadan doğrudan solve_auto() ile soruyu çözmeye geç.
+                # Önce hızlı HSV rozet kontrolü (~1ms): sarı rozet yoksa ağır 'Geri al' OCR
+                # taramasını hiç çalıştırmadan doğrudan solve_auto() ile soruyu çözmeye geç.
                 pil_crop, inv_scale = self._qa_crop_pil_norm(frame, box)
                 try:
-                    undo_found, undo_c = detect_undo_state(pil_crop, engine)
+                    badge_count = len(find_order_badges(pil_crop))
                 except Exception:
-                    undo_found, undo_c = False, None
-                if undo_found and undo_c is not None:
+                    badge_count = 0
+                can_check_undo = (
+                    badge_count > 0
+                    and undo_clicks < 6
+                    and (last_badge_count is None or badge_count < last_badge_count)
+                )
+                if can_check_undo:
                     try:
-                        badge_count = len(find_order_badges(pil_crop))
+                        undo_found, undo_c = detect_undo_state(pil_crop, engine)
                     except Exception:
-                        badge_count = 0
-                    can_undo = (
-                        badge_count > 0
-                        and undo_clicks < 6
-                        and (last_badge_count is None or badge_count < last_badge_count)
+                        undo_found, undo_c = False, None
+                else:
+                    undo_found, undo_c = False, None
+                if undo_found and undo_c is not None and can_check_undo:
+                    last_badge_count = badge_count
+                    undo_clicks += 1
+                    self.qa_active_status = "Bot çözülüyor — Önceki yanlış seçim temizleniyor"
+                    logger.info(
+                        "QA: 'Yanlış cevap' + %d sarı rozet algılandı; 'Geri al'a tıklanıyor (deneme=%d, merkez=%s)",
+                        badge_count, attempt + 1, undo_c,
                     )
-                    if can_undo:
-                        last_badge_count = badge_count
-                        undo_clicks += 1
-                        self.qa_active_status = "Bot çözülüyor — Önceki yanlış seçim temizleniyor"
-                        logger.info(
-                            "QA: 'Yanlış cevap' + %d sarı rozet algılandı; 'Geri al'a tıklanıyor (deneme=%d, merkez=%s)",
-                            badge_count, attempt + 1, undo_c,
-                        )
-                        self._emit_qa_event(
-                            f"Bot kontrol: Önceki yanlış seçim temizleniyor ('Geri al', kalan rozet: {badge_count})"
-                        )
-                        pre_mouse = HumanMouse(
-                            jitter_px=float(getattr(qa_cfg, "mouse_jitter_px", 4.0) or 4.0),
-                            min_delay=0.15, max_delay=0.35,
-                            speed_factor=float(getattr(qa_cfg, "mouse_speed_factor", 1.0) or 1.0),
-                        )
-                        pre_mouse.click(0, int(origin[0] + box[0] + round(undo_c[0] * inv_scale)),
-                                        int(origin[1] + box[1] + round(undo_c[1] * inv_scale)))
-                        time.sleep(0.55)
-                        continue
+                    self._emit_qa_event(
+                        f"Bot kontrol: Önceki yanlış seçim temizleniyor ('Geri al', kalan rozet: {badge_count})"
+                    )
+                    pre_mouse = HumanMouse(
+                        jitter_px=float(getattr(qa_cfg, "mouse_jitter_px", 4.0) or 4.0),
+                        min_delay=0.15, max_delay=0.35,
+                        speed_factor=float(getattr(qa_cfg, "mouse_speed_factor", 1.0) or 1.0),
+                    )
+                    pre_mouse.click(0, int(origin[0] + box[0] + round(undo_c[0] * inv_scale)),
+                                    int(origin[1] + box[1] + round(undo_c[1] * inv_scale)))
+                    time.sleep(0.55)
+                    continue
                 else:
                     undo_clicks = 0
                     last_badge_count = None
