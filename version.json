@@ -1,9 +1,9 @@
 {
-    "version":  "4.0.13",
+    "version":  "4.0.14",
     "repo":  "Kraiser61/Alfa2-Metin2-DarkLu-Bot",
     "version_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/latest/download/version.json",
-    "zip_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/download/v4.0.13/darklu_patch_v4.0.13.zip",
-    "sha256":  "E16B16D2FDB9A5788DB4F8FD50F1F2AC6F2941C37C53BA6153B185E7539AA792",
+    "zip_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/download/v4.0.14/darklu_patch_v4.0.14.zip",
+    "sha256":  "1660D88303FF2E7B8C0689A1E23FB45522C60CED5C9E0F356A3E3D51E6C3E35D",
     "deps_changed":  false,
-    "notes":  "Bot kontrol algilama: uzun tus takimli modallar (islem/rakam_yaz/sayma) + kayma toleransi + Kizil Orman koyu arka plan tespiti (0/17 -\u003e 17/17). Coklu monitor/DPI destegi: Per-Monitor DPI v2, 720p-4K ve %100-%175 DPI uyumlu modal algilama ve kanonik 316px cozucu normalizasyonu, coklu DPI [i][X] hedef paneli/X kapatma/HP%/minimap koordinat okuyucu, dalgali arka plan OCR toleransi."
+    "notes":  "QA kesin kurallar: sayi (her zaman 4 rakam + 3 harf; Y/Z benzeri dusuk guvenli harf adaylarini eleme + Onay butonu destegi), sayma (sag-ust referans esyada camgobegi/mavi/koyu coklu gecis + sayarken renk filtresi uyumu), rakam_yaz (tam 5 hane zorunlulugu + Sil ile temizleme/dogrulama), farkli (9 esya hedefiyle esik taramasi + medyan/ortalama skor). cevir: sutun kilitli buton tespiti, hizli donus ve ters yonde otomatik kisa yol duzeltmesi. Alarm ekran goruntusu artik eski ilk kare yerine gercek basarisiz son kareyi kaydeder."
 }

@@ -53,7 +53,10 @@ try:
         _arrow_angle,
         _rotate_buttons,
         detect_undo_state,
+        find_confirm_button,
+        find_keypad,
         find_order_badges,
+        _read_input_box_digits,
     )
     from .captcha_qa.math_expr import solve_math_expression, find_modal_box
     from .captcha_qa.dialog import find_dialog_box
@@ -489,6 +492,7 @@ class BotCheckGuard:
         self._qa_solved_count: int = 0
         self._qa_retry_after_ts: float = 0.0
         self._qa_fg_fail_count: int = 0
+        self._qa_last_frame: Optional[np.ndarray] = None
         self.qa_active_status: str = ""  # Arayüz bilgi bandı için canlı QA çözüm durumu
         try:
             from .window_capture import WindowCapture
@@ -1022,13 +1026,21 @@ class BotCheckGuard:
                          qa_cfg) -> tuple[bool, int]:
         """'Oku yukarı çevir': her basıştan sonra ok açısını yeniden ölç (kapalı çevrim).
 
-        Adım açısı (15° / 30° ...) önceden bilinmek zorunda değil: ok yukarı
-        gelene kadar doğru yöndeki butona basılır, sonra Tamam'a tıklanır.
+        En kısa yön seçilir; ilk basış sonrası açı uzaklaşırsa yön hemen tersine
+        çevrilir (asla uzun yoldan dolaşmaz). Hızlı tıklama gecikmesi kullanır.
         """
         tol = float(getattr(qa_cfg, "rotate_tolerance_deg", 6.0) or 6.0)
         max_presses = int(getattr(qa_cfg, "rotate_max_presses", 14) or 14)
+        rot_mouse = HumanMouse(
+            jitter_px=min(2.5, float(getattr(qa_cfg, "mouse_jitter_px", 4.0) or 4.0)),
+            min_delay=0.06,
+            max_delay=0.14,
+            speed_factor=max(1.5, float(getattr(qa_cfg, "mouse_speed_factor", 1.0) or 1.0) * 1.5),
+        )
         cur_frame, cur_origin = frame_bgr, origin
         presses = 0
+        flipped = False
+        prev_need: Optional[float] = None
         for attempt in range(max_presses + 1):
             x, y, w, h = box
             crop_bgr = cur_frame[y:y + h, x:x + w]
@@ -1048,17 +1060,24 @@ class BotCheckGuard:
             if need <= tol:
                 logger.info("QA cevir: ok yukarı (açı=%.1f°, %d basış)", angle, presses)
                 break
+            # İlk basıştan sonra uzaklaştıysak yön ters demektir -> kısa yola çevir
+            if prev_need is not None and need > prev_need + 2.0:
+                flipped = not flipped
+                logger.info("QA cevir: açı uzaklaştı (%.1f° -> %.1f°); yön tersine çevriliyor", prev_need, need)
+            if flipped:
+                direction = "ccw" if direction == "cw" else "cw"
+            prev_need = need
             if attempt >= max_presses:
                 logger.warning("QA cevir: %d basışta yukarı gelmedi (açı=%.1f°)", presses, angle)
                 return False, presses
             bx, by = buttons[direction]
-            mouse.click(
+            rot_mouse.click(
                 presses,
                 int(cur_origin[0] + x + round(bx * inv_s)),
                 int(cur_origin[1] + y + round(by * inv_s)),
             )
             presses += 1
-            time.sleep(0.35)
+            time.sleep(0.18)
             cur_frame, cur_origin = self._qa_snapshot(cur_frame, hwnd)
             new_box = self._qa_find_dialog_box(cur_frame)
             if new_box is None:
@@ -1073,7 +1092,7 @@ class BotCheckGuard:
         if buttons is None:
             return False, presses
         tx, ty = buttons["tamam"]
-        mouse.click(
+        rot_mouse.click(
             presses,
             int(cur_origin[0] + x + round(tx * inv_s)),
             int(cur_origin[1] + y + round(ty * inv_s)),
@@ -1174,6 +1193,80 @@ class BotCheckGuard:
             if not result.click_order:
                 self._emit_qa_event(f"Bot kontrol: {self._qa_type_label(ttype)} için hedef bulunamadı, tekrar deneniyor")
                 return False, "", f"QA {ttype}: tıklanacak öğe bulunamadı"
+            if ttype == "sayi":
+                if len(result.click_order) != 4:
+                    self._emit_qa_event(
+                        f"Bot kontrol: Sayı sıralamada {len(result.click_order)}/4 rakam bulundu, tekrar okunuyor"
+                    )
+                    return False, "", f"QA sayi: 4 yerine {len(result.click_order)} rakam bulundu"
+                labels = ", ".join(str(d.label) for d in result.click_order)
+                self._emit_qa_event(f"Bot kontrol: 4 rakama sırayla tıklanıyor ({labels})")
+                clicked = self._qa_click_targets(mouse, result.click_order, ox, oy, box, inv_scale=inv_scale)
+                # 'Onay' / 'Tamam' butonu varsa tıkla (Geri al'a ASLA tıklanmaz)
+                time.sleep(0.25)
+                post_frame, post_origin = self._qa_snapshot(frame, hwnd)
+                post_box = self._qa_find_dialog_box(post_frame)
+                if post_box is not None:
+                    post_pil, post_inv = self._qa_crop_pil_norm(post_frame, post_box)
+                    cbtn = find_confirm_button(post_pil, engine)
+                    if cbtn is not None:
+                        mouse.click(
+                            clicked,
+                            int(post_origin[0] + post_box[0] + round(cbtn[0] * post_inv)),
+                            int(post_origin[1] + post_box[1] + round(cbtn[1] * post_inv)),
+                        )
+                        self._emit_qa_event("Bot kontrol: Onay butonuna basıldı")
+                return clicked == 4, "sıra=" + ",".join(str(d.label) for d in result.click_order), ""
+            if ttype == "rakam_yaz":
+                digit_dets = [d for d in result.click_order if str(d.label).isdigit()]
+                tamam_dets = [d for d in result.click_order if str(d.label).lower() == "tamam"]
+                if len(digit_dets) != 5:
+                    self._emit_qa_event(
+                        f"Bot kontrol: Rakam yazmada {len(digit_dets)}/5 hane okundu, tekrar okunuyor"
+                    )
+                    return False, "", f"QA rakam_yaz: 5 yerine {len(digit_dets)} hane okundu"
+                # Önce giriş kutusunda kalmış eski rakam varsa 'Sil' ile temizle
+                pil_now, inv_now = self._qa_crop_pil_norm(frame, box)
+                existing_txt = _read_input_box_digits(pil_now, engine)
+                if existing_txt:
+                    kp = find_keypad(pil_now, engine)
+                    if "sil" in kp:
+                        sx, sy = kp["sil"]
+                        for si in range(min(6, len(existing_txt))):
+                            mouse.click(
+                                si,
+                                int(ox + box[0] + round(sx * inv_now)),
+                                int(oy + box[1] + round(sy * inv_now)),
+                            )
+                            time.sleep(0.10)
+                        self._emit_qa_event(f"Bot kontrol: Önceki {len(existing_txt)} hane 'Sil' ile temizlendi")
+                labels = "".join(str(d.label) for d in digit_dets)
+                self._emit_qa_event(f"Bot kontrol: 5 haneli rakam yazılıyor ({labels})")
+                clicked = self._qa_click_targets(mouse, digit_dets, ox, oy, box, inv_scale=inv_scale)
+                # 'Tamam' öncesi giriş kutusunu doğrula; açıkça hatalıysa 'Sil' ile temizle
+                time.sleep(0.18)
+                post_frame, post_origin = self._qa_snapshot(frame, hwnd)
+                post_box = self._qa_find_dialog_box(post_frame)
+                if post_box is not None:
+                    post_pil, post_inv = self._qa_crop_pil_norm(post_frame, post_box)
+                    entered = _read_input_box_digits(post_pil, engine)
+                    if entered and len(entered) == 5 and entered != labels:
+                        kp_p = find_keypad(post_pil, engine)
+                        if "sil" in kp_p:
+                            sx, sy = kp_p["sil"]
+                            for si in range(5):
+                                mouse.click(
+                                    si,
+                                    int(post_origin[0] + post_box[0] + round(sx * post_inv)),
+                                    int(post_origin[1] + post_box[1] + round(sy * post_inv)),
+                                )
+                                time.sleep(0.10)
+                            self._emit_qa_event(f"Bot kontrol: Hatalı giriş ({entered} != {labels}) silindi, tekrar denenecek")
+                            return False, "", f"QA rakam_yaz: giriş doğrulama uyuşmadı ({entered!r} != {labels!r})"
+                if tamam_dets:
+                    self._qa_click_targets(mouse, tamam_dets, ox, oy, box, inv_scale=inv_scale)
+                    clicked += len(tamam_dets)
+                return clicked > 0, "sıra=" + ",".join(str(d.label) for d in result.click_order[:12]), ""
             labels = ", ".join(str(d.label) for d in result.click_order[:8])
             if ttype in ("sayma", "farkli"):
                 self._emit_qa_event(f"Bot kontrol: Doğru seçeneğe tıklanıyor ({labels})")
@@ -1249,6 +1342,7 @@ class BotCheckGuard:
             alarm_after_sec = max(10.0, float(getattr(qa_cfg, "alarm_after_sec", 60.0) or 60.0))
             loop_started_ts = time.time()
             last_frame = frame_bgr
+            self._qa_last_frame = frame_bgr
             last_type = ""
             undo_clicks = 0
             last_badge_count: Optional[int] = None
@@ -1257,6 +1351,7 @@ class BotCheckGuard:
                 # 1) Taze kare + modal kutusu
                 frame, origin = self._qa_snapshot(last_frame, hwnd)
                 last_frame = frame
+                self._qa_last_frame = frame
                 box = self._qa_find_dialog_box(frame)
                 if box is None:
                     if attempt == 0:
@@ -1405,6 +1500,7 @@ class BotCheckGuard:
                 time.sleep(0.8)
                 verify_frame, _ = self._qa_snapshot(frame, hwnd)
                 last_frame = verify_frame
+                self._qa_last_frame = verify_frame
                 still = (
                     self._qa_find_dialog_box(verify_frame) is not None
                     or self._check_alfa2_modal_box(verify_frame) is not None
@@ -1413,6 +1509,7 @@ class BotCheckGuard:
                     time.sleep(0.7)
                     verify_frame, _ = self._qa_snapshot(frame, hwnd)
                     last_frame = verify_frame
+                    self._qa_last_frame = verify_frame
                     still = (
                         self._qa_find_dialog_box(verify_frame) is not None
                         or self._check_alfa2_modal_box(verify_frame) is not None
@@ -1469,12 +1566,14 @@ class BotCheckGuard:
 
         def _dispatch(reason: str, frame: np.ndarray) -> bool:
             """Tespit edilen bot kontrolünü QA ile çöz; olmazsa alarm çal."""
+            self._qa_last_frame = frame
             outcome = self._run_qa_solver(frame, reason=reason)
             if outcome == "solved":
                 return False
             if outcome == "skip":
                 return False
-            return self._qa_handle_failure(reason, frame)
+            fail_frame = self._qa_last_frame if self._qa_last_frame is not None else frame
+            return self._qa_handle_failure(reason, fail_frame)
 
         # Layer 0: Ana iş parçacığında bekleyen OCR tespiti (QA çözme veya alarm)
         pending = None
