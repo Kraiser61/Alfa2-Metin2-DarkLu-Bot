@@ -1321,45 +1321,54 @@ def find_keypad(pil_img, engine) -> dict:
             target = label if label.isdigit() else low
             if target not in keys:
                 keys[target] = (int(cx), int(cy))
-    return _complete_keypad(keys)
+    return _complete_keypad(keys, img_size=(w, h))
 
 
-def _complete_keypad(keys: dict) -> dict:
+def _complete_keypad(keys: dict, img_size: tuple[int, int] | None = None) -> dict:
     """3x4 tuş takımı ızgarasındaki eksik tuşları tamamlar.
 
     OCR bazı rakamları/atlamaları (ör. '4', 'Tamam') kaçırabilir; en az 6
     rakam bulunduysa sütun/satır merkezlerinden eksik hücreler doldurulur.
+    6'dan az rakam okunursa ve görsel tuş takımlı modal boyutundaysa (h/w >= 1.15)
+    Alfa2'nin sabit 3x4 ızgara oranları güvenli yedek olarak kullanılır.
     """
-    digs = {k: v for k, v in keys.items() if len(k) == 1 and k.isdigit()}
-    if len(digs) < 6:
-        return keys
-
-    def cluster(vals, gap: float):
-        vals = sorted(vals)
-        groups = [[vals[0]]]
-        for v in vals[1:]:
-            if v - groups[-1][-1] > gap:
-                groups.append([v])
-            else:
-                groups[-1].append(v)
-        return [sum(g) / len(g) for g in groups]
-
-    cols = cluster([v[0] for v in digs.values()], 30)
-    rows = cluster([v[1] for v in digs.values()], 30)
-    if len(cols) != 3 or not (3 <= len(rows) <= 4):
-        return keys
-    if len(rows) == 3:
-        # '0' satırı da OCR'da kaçtıysa son satırı tahmin et
-        rows = rows + [rows[-1] + (rows[-1] - rows[-2])]
-
     layout = (("1", "2", "3"), ("4", "5", "6"), ("7", "8", "9"),
               ("sil", "0", "tamam"))
+    digs = {k: v for k, v in keys.items() if len(k) == 1 and k.isdigit()}
+    cols = None
+    rows = None
+    if len(digs) >= 6:
+        def cluster(vals, gap: float):
+            vals = sorted(vals)
+            groups = [[vals[0]]]
+            for v in vals[1:]:
+                if v - groups[-1][-1] > gap:
+                    groups.append([v])
+                else:
+                    groups[-1].append(v)
+            return [sum(g) / len(g) for g in groups]
+
+        c_cand = cluster([v[0] for v in digs.values()], 30)
+        r_cand = cluster([v[1] for v in digs.values()], 30)
+        if len(c_cand) == 3 and (3 <= len(r_cand) <= 4):
+            cols = c_cand
+            rows = r_cand if len(r_cand) == 4 else (r_cand + [r_cand[-1] + (r_cand[-1] - r_cand[-2])])
+
+    if (cols is None or rows is None) and img_size is not None:
+        iw, ih = img_size
+        if iw >= 180 and ih >= 220 and (ih / float(iw)) >= 1.15:
+            cols = [iw * 0.180, iw * 0.500, iw * 0.816]
+            rows = [ih * 0.686, ih * 0.770, ih * 0.853, ih * 0.936]
+
+    if cols is None or rows is None:
+        return keys
+
     out = dict(keys)
     for r in range(4):
         for c in range(3):
             label = layout[r][c]
             if label not in out:
-                out[label] = (int(cols[c]), int(rows[r]))
+                out[label] = (int(round(cols[c])), int(round(rows[r])))
     return out
 
 
@@ -1472,10 +1481,10 @@ def _odd_mask(pil_img, v_thresh: int = 66):
     return img, mask.astype(np.uint8) * 255, hsv
 
 
-def _odd_objects(pil_img, top_frac: float = 0.10,
-                 bottom_frac: float = 0.90,
+def _odd_objects(pil_img, top_frac: float = 0.16,
+                 bottom_frac: float = 0.86,
                  precomputed=None) -> list[tuple[int, int, int, int]]:
-    """'Farklı olan eşya' için nesne kutuları (başlık ve tuş takımı hariç).
+    """'Farklı olan eşya' için nesne kutuları (başlık, yan kenar ve alt taş şerit hariç).
 
     İnce dalga çizgileri 5x5 morfolojik açma ile silinir; eşyalar kalın
     gövdelidir ve hayatta kalır. Böylece dalga renginden bağımsız çalışır.
@@ -1485,13 +1494,14 @@ def _odd_objects(pil_img, top_frac: float = 0.10,
 
     img, mask, hsv = precomputed if precomputed is not None else _odd_mask(pil_img)
     h, w = mask.shape[:2]
+    side_margin = max(6, int(round(w * 0.03)))
 
     def _extract_boxes(src_mask):
         m = src_mask.copy()
         m[: int(h * top_frac), :] = 0
         m[int(h * bottom_frac):, :] = 0
-        m[:, :3] = 0
-        m[:, -3:] = 0
+        m[:, :side_margin] = 0
+        m[:, -side_margin:] = 0
         m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
         m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
         n, _labels, stats, _ = cv2.connectedComponentsWithStats(m, 8)
@@ -1946,100 +1956,120 @@ def _glyphs_by_color(pil_img) -> list[tuple[tuple[int, int, int, int], "np.ndarr
     h, w = img.shape[:2]
     hsv = cv2.cvtColor(img, cv2.COLOR_RGB2HSV)
     S, V = hsv[..., 1].astype(int), hsv[..., 2].astype(int)
+    y_top, y_bot = int(h * 0.17), int(h * 0.62)
+    bg_v = float(np.median(hsv[y_top:y_bot, :, 2])) if y_bot > y_top else 40.0
+    # Arka plan temasına uyarlamalı eşikler (mor tema bg_V~66 olduğunda arka planı maskeye sokma!)
+    dark_thr = max(24.0, min(44.0, bg_v - 14.0))
+    v_fg_thr = max(60, int(round(bg_v + 28.0)))
+
     band = np.zeros((h, w), bool)
-    band[int(h * 0.17):int(h * 0.62), :] = True
-    mask = (((S > 60) & (V > 60)) & band).astype(np.uint8) * 255
-    opened = cv2.morphologyEx(mask, cv2.MORPH_OPEN,
-                              cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
-    n, labels, stats, _c = cv2.connectedComponentsWithStats(opened, 8)
-    raw_comps = []
-    outlined_comps = []
-    for i in range(1, n):
-        x, y, cw, ch, area = [int(v) for v in stats[i]]
-        if area < 40 or cw > 70 or ch > 70 or min(cw, ch) < 5:
-            continue
-        if max(cw, ch) / max(1, min(cw, ch)) > 3.2:
-            continue
-        rows, cols = np.where(labels == i)
-        hue = float(np.median(hsv[rows, cols, 0]))
-        sub_m = (labels[y:y + ch, x:x + cw] == i).astype(np.uint8) * 255
-        comp = {
-            "x": x, "y": y, "w": cw, "h": ch, "area": area, "hue": hue,
-            "parts": [(x, y, cw, ch, sub_m)],
-        }
-        raw_comps.append(comp)
-        # Alfa2 rakam_yaz rakamlarının tamamında koyu dış kontur vardır (dalga çizgilerinde yoktur)
-        pad = 3
-        xa, ya = max(0, x - pad), max(0, y - pad)
-        xb, yb = min(w, x + cw + pad), min(h, y + ch + pad)
-        fm = np.zeros((yb - ya, xb - xa), dtype=np.uint8)
-        fm[(y - ya):(y - ya + ch), (x - xa):(x - xa + cw)] = sub_m
-        ring = (cv2.dilate(fm, np.ones((5, 5), np.uint8)) > 0) & (fm == 0)
-        dark_ring = float((hsv[ya:yb, xa:xb, 2][ring] < 24).mean()) if ring.any() else 0.0
-        if dark_ring >= 0.08:
-            outlined_comps.append(comp)
+    band[y_top:y_bot, :] = True
+    mask = (((S > 60) & (V > v_fg_thr)) & band).astype(np.uint8) * 255
 
-    comps = outlined_comps if outlined_comps else raw_comps
+    def _run_pass(open_k: int, min_dark_ring: float, allow_unfiltered_fb: bool):
+        opened = cv2.morphologyEx(
+            mask, cv2.MORPH_OPEN,
+            cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (open_k, open_k)),
+        )
+        n, labels, stats, _c = cv2.connectedComponentsWithStats(opened, 8)
+        raw_comps = []
+        outlined_comps = []
+        for i in range(1, n):
+            x, y, cw, ch, area = [int(v) for v in stats[i]]
+            if area < 40 or cw > 70 or ch > 70 or min(cw, ch) < 5:
+                continue
+            if max(cw, ch) / max(1, min(cw, ch)) > 3.2:
+                continue
+            rows, cols = np.where(labels == i)
+            hue = float(np.median(hsv[rows, cols, 0]))
+            sub_m = (labels[y:y + ch, x:x + cw] == i).astype(np.uint8) * 255
+            comp = {
+                "x": x, "y": y, "w": cw, "h": ch, "area": area, "hue": hue,
+                "parts": [(x, y, cw, ch, sub_m)],
+            }
+            raw_comps.append(comp)
+            pad = 3
+            xa, ya = max(0, x - pad), max(0, y - pad)
+            xb, yb = min(w, x + cw + pad), min(h, y + ch + pad)
+            fm = np.zeros((yb - ya, xb - xa), dtype=np.uint8)
+            fm[(y - ya):(y - ya + ch), (x - xa):(x - xa + cw)] = sub_m
+            ring = (cv2.dilate(fm, np.ones((5, 5), np.uint8)) > 0) & (fm == 0)
+            dark_ring = float((hsv[ya:yb, xa:xb, 2][ring] < dark_thr).mean()) if ring.any() else 0.0
+            if dark_ring >= min_dark_ring:
+                outlined_comps.append(comp)
 
-    changed = True
-    while changed:
-        changed = False
-        for i in range(len(comps)):
-            for j in range(i + 1, len(comps)):
-                a, b = comps[i], comps[j]
-                dh = abs(a["hue"] - b["hue"])
-                dh = min(dh, 180 - dh)
-                if dh > 16:
-                    continue
-                gx = max(b["x"] - (a["x"] + a["w"]), a["x"] - (b["x"] + b["w"]), 0)
-                gy = max(b["y"] - (a["y"] + a["h"]), a["y"] - (b["y"] + b["h"]), 0)
-                if gx > 12 or gy > 12:
-                    continue
-                x0 = min(a["x"], b["x"])
-                y0 = min(a["y"], b["y"])
-                x1 = max(a["x"] + a["w"], b["x"] + b["w"])
-                y1 = max(a["y"] + a["h"], b["y"] + b["h"])
-                if max(x1 - x0, y1 - y0) > 65:
-                    continue
-                area = a["area"] + b["area"]
-                comps[i] = {
-                    "x": x0, "y": y0, "w": x1 - x0, "h": y1 - y0,
-                    "area": area,
-                    "hue": (a["hue"] * a["area"] + b["hue"] * b["area"]) / area,
-                    "parts": a["parts"] + b["parts"],
-                }
-                comps.pop(j)
-                changed = True
-                break
-            if changed:
-                break
+        comps = outlined_comps if (outlined_comps or not allow_unfiltered_fb) else raw_comps
+        changed = True
+        while changed:
+            changed = False
+            for i in range(len(comps)):
+                for j in range(i + 1, len(comps)):
+                    a, b = comps[i], comps[j]
+                    dh = abs(a["hue"] - b["hue"])
+                    dh = min(dh, 180 - dh)
+                    if dh > 16:
+                        continue
+                    gx = max(b["x"] - (a["x"] + a["w"]), a["x"] - (b["x"] + b["w"]), 0)
+                    gy = max(b["y"] - (a["y"] + a["h"]), a["y"] - (b["y"] + b["h"]), 0)
+                    if gx > 12 or gy > 12:
+                        continue
+                    x0 = min(a["x"], b["x"])
+                    y0 = min(a["y"], b["y"])
+                    x1 = max(a["x"] + a["w"], b["x"] + b["w"])
+                    y1 = max(a["y"] + a["h"], b["y"] + b["h"])
+                    if max(x1 - x0, y1 - y0) > 65:
+                        continue
+                    area = a["area"] + b["area"]
+                    comps[i] = {
+                        "x": x0, "y": y0, "w": x1 - x0, "h": y1 - y0,
+                        "area": area,
+                        "hue": (a["hue"] * a["area"] + b["hue"] * b["area"]) / area,
+                        "parts": a["parts"] + b["parts"],
+                    }
+                    comps.pop(j)
+                    changed = True
+                    break
+                if changed:
+                    break
 
-    out = []
-    for g in comps:
-        if g["w"] < 12 or g["h"] < 12 or g["area"] < 80:
-            continue
-        x, y, cw, ch = g["x"], g["y"], g["w"], g["h"]
-        pad = 3
-        xa, ya = max(0, x - pad), max(0, y - pad)
-        xb, yb = min(w, x + cw + pad), min(h, y + ch + pad)
-        core_union = np.zeros((yb - ya, xb - xa), dtype=np.uint8)
-        for px, py, pw, ph, pm in g["parts"]:
-            core_union[(py - ya):(py - ya + ph), (px - xa):(px - xa + pw)] = np.maximum(
-                core_union[(py - ya):(py - ya + ph), (px - xa):(px - xa + pw)], pm
-            )
-        near_core = cv2.dilate(core_union, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
-        roi = hsv[ya:yb, xa:xb]
-        hue = roi[..., 0].astype(int)
-        dh = np.minimum(np.abs(hue - g["hue"]), 180 - np.abs(hue - g["hue"]))
-        gm = ((dh <= 14) & (roi[..., 1] > 60) & (roi[..., 2] > 60) & (near_core > 0)).astype(np.uint8) * 255
-        ys, xs = np.where(gm > 0)
-        if len(xs) < 60:
-            continue
-        bx, by = int(xs.min()), int(ys.min())
-        bw, bh = int(xs.max()) - bx + 1, int(ys.max()) - by + 1
-        if bw < 12 or bh < 12:
-            continue
-        out.append(((xa + bx, ya + by, bw, bh), gm[by:by + bh, bx:bx + bw], g["hue"]))
+        res_out = []
+        for g in comps:
+            if g["w"] < 12 or g["h"] < 12 or g["area"] < 80:
+                continue
+            x, y, cw, ch = g["x"], g["y"], g["w"], g["h"]
+            pad = 3
+            xa, ya = max(0, x - pad), max(0, y - pad)
+            xb, yb = min(w, x + cw + pad), min(h, y + ch + pad)
+            core_union = np.zeros((yb - ya, xb - xa), dtype=np.uint8)
+            for px, py, pw, ph, pm in g["parts"]:
+                core_union[(py - ya):(py - ya + ph), (px - xa):(px - xa + pw)] = np.maximum(
+                    core_union[(py - ya):(py - ya + ph), (px - xa):(px - xa + pw)], pm
+                )
+            near_core = cv2.dilate(core_union, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
+            roi = hsv[ya:yb, xa:xb]
+            hue = roi[..., 0].astype(int)
+            dh = np.minimum(np.abs(hue - g["hue"]), 180 - np.abs(hue - g["hue"]))
+            gm = ((dh <= 14) & (roi[..., 1] > 60) & (roi[..., 2] > v_fg_thr) & (near_core > 0)).astype(np.uint8) * 255
+            ys, xs = np.where(gm > 0)
+            if len(xs) < 60:
+                continue
+            bx, by = int(xs.min()), int(ys.min())
+            bw, bh = int(xs.max()) - bx + 1, int(ys.max()) - by + 1
+            if bw < 12 or bh < 12:
+                continue
+            res_out.append(((xa + bx, ya + by, bw, bh), gm[by:by + bh, bx:bx + bw], g["hue"]))
+        return res_out
+
+    out = _run_pass(open_k=5, min_dark_ring=0.08, allow_unfiltered_fb=True)
+    if len(out) < 5:
+        # İnce bir rakam (ör. '1' veya '7') 5x5 açmada eridiyse 3x3 açma + sıkı kontur eşiğiyle kurtar
+        rescue = _run_pass(open_k=3, min_dark_ring=0.12, allow_unfiltered_fb=False)
+        for item in rescue:
+            rx, ry, rw, rh = item[0]
+            rcx = rx + rw / 2.0
+            if any(abs(rcx - (ox + ow / 2.0)) < max(16.0, 0.5 * min(rw, ow)) for (ox, _oy, ow, _oh), _, _ in out):
+                continue
+            out.append(item)
     out.sort(key=lambda t: t[0][0])
     return out
 

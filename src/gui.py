@@ -149,9 +149,11 @@ class AppGUI:
         self._closed = False
         self._alarm_blink = False
         self._last_rendered_dbg_events: list[str] = []
+        self._last_rendered_dbg_bot_events: list[str] = []
         self._dbg_win: Optional[tk.Toplevel] = None
         self._dbg_vars: dict[str, tk.StringVar] = {}
         self.dbg_text: Optional[tk.Text] = None
+        self.dbg_bot_text: Optional[tk.Text] = None
         self._dist_buttons: dict[int, tk.Button] = {}
         self._map_buttons: dict[str, tk.Button] = {}
         self._upd_win: Optional[tk.Toplevel] = None
@@ -909,14 +911,15 @@ class AppGUI:
         win = tk.Toplevel(self.root)
         # Title contains 'DarkLu' so list_open_windows excludes it automatically
         win.title("DarkLu — Debugger")
-        win.geometry("460x600")
-        win.minsize(390, 480)
+        win.geometry("470x690")
+        win.minsize(400, 540)
         win.configure(bg=BG_APP)
         win.protocol("WM_DELETE_WINDOW", self._close_debugger)
         _apply_win11_dark_titlebar(win)
         self._dbg_win = win
         self.engine.debugger_open = True
         self._last_rendered_dbg_events = []
+        self._last_rendered_dbg_bot_events = []
 
         dbg_col = tk.Frame(
             win,
@@ -1023,6 +1026,54 @@ class AppGUI:
 
         tk.Label(
             dbg_col,
+            text="BOT KONTROL GÜNLÜĞÜ",
+            bg=BG_CARD,
+            fg="#FCD34D",
+            font=(self._ui_font, 8, "bold"),
+            anchor="w",
+        ).pack(fill=tk.X, pady=(0, 6))
+
+        bot_log_wrap = tk.Frame(
+            dbg_col,
+            bg=BG_INSET,
+            highlightthickness=1,
+            highlightbackground=BORDER_SUBTLE,
+        )
+        bot_log_wrap.pack(fill=tk.X, pady=(0, 12))
+
+        bot_scroll = ttk.Scrollbar(bot_log_wrap, orient=tk.VERTICAL, style="App.Vertical.TScrollbar")
+        bot_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+
+        self.dbg_bot_text = tk.Text(
+            bot_log_wrap,
+            bg=BG_INSET,
+            fg=TEXT_SECONDARY,
+            font=(self._mono_font, 8),
+            height=7,
+            wrap=tk.WORD,
+            relief=tk.FLAT,
+            bd=0,
+            padx=8,
+            pady=6,
+            spacing1=1,
+            spacing3=2,
+            state=tk.DISABLED,
+            yscrollcommand=bot_scroll.set,
+        )
+        self.dbg_bot_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        bot_scroll.config(command=self.dbg_bot_text.yview)
+
+        for tag_name, fg_col in (
+            ("ok", "#6EE7B7"),
+            ("warn", "#FCD34D"),
+            ("err", "#FCA5A5"),
+            ("info", "#93C5FD"),
+            ("dim", TEXT_SECONDARY),
+        ):
+            self.dbg_bot_text.tag_configure(tag_name, foreground=fg_col)
+
+        tk.Label(
+            dbg_col,
             text="OLAY GÜNLÜĞÜ",
             bg=BG_CARD,
             fg=TEXT_MUTED,
@@ -1065,8 +1116,13 @@ class AppGUI:
         self.dbg_text.tag_configure("info", foreground="#93C5FD")
         self.dbg_text.tag_configure("dim", foreground=TEXT_SECONDARY)
 
+        if "bot_count" in self._dbg_vars:
+            self._dbg_vars["bot_count"].set(self.engine.stats.bot_count_text())
         with self.engine._dbg_lock:
             existing = list(self.engine._dbg_events[-80:])
+            existing_bot = list(self.engine._dbg_bot_events[-80:])
+        if existing_bot:
+            self._write_bot_debug_events(existing_bot)
         if existing:
             self._write_debug_events(existing)
 
@@ -1080,7 +1136,9 @@ class AppGUI:
         self._dbg_win = None
         self._dbg_vars = {}
         self.dbg_text = None
+        self.dbg_bot_text = None
         self._last_rendered_dbg_events = []
+        self._last_rendered_dbg_bot_events = []
 
     def _center_popup(self, win: tk.Toplevel, width: int, height: int) -> None:
         try:
@@ -1596,39 +1654,57 @@ class AppGUI:
         if keep_polling:
             self._upd_poll_after = self.root.after(50, self._poll_updater_events)
 
+    @staticmethod
+    def _classify_debug_tag(line: str) -> str:
+        low = line.lower()
+        if any(k in low for k in ("bırakıldı", "başkası", "durduruldu", "alarm", "yanlış cevap", "kapanmadı", "anlaşılamadı", "bulunamadı", "çözülemedi", "hata", "öne getirilemedi")):
+            return "err"
+        if any(k in low for k in ("kırıldı", "hasar başladı", "çözüldü")):
+            return "ok"
+        if any(k in low for k in ("seçildi", "görüldü", "hedef", "bot kontrol algılandı", "tekrar deneniyor", "temizleniyor")):
+            return "warn"
+        if any(k in low for k in ("başlatıldı", "başladı", "yürünüyor", "yürüme", "tıklanıyor", "sürükleniyor", "çevriliyor", "tuşlara basılıyor")):
+            return "info"
+        return "dim"
+
+    def _render_log_widget(self, widget: Optional[tk.Text], events: list[str]) -> None:
+        if widget is None:
+            return
+        widget.configure(state=tk.NORMAL)
+        widget.delete("1.0", tk.END)
+        for line in events:
+            widget.insert(tk.END, line + "\n", self._classify_debug_tag(line))
+        widget.see(tk.END)
+        widget.configure(state=tk.DISABLED)
+
     def _write_debug_events(self, events: list[str]) -> None:
         if self.dbg_text is None:
             return
         self._last_rendered_dbg_events = list(events)
-        self.dbg_text.configure(state=tk.NORMAL)
-        self.dbg_text.delete("1.0", tk.END)
-        for line in self._last_rendered_dbg_events:
-            low = line.lower()
-            if any(k in low for k in ("bırakıldı", "başkası", "durduruldu", "alarm", "yanlış cevap", "kapanmadı", "anlaşılamadı", "bulunamadı")):
-                tag = "err"
-            elif any(k in low for k in ("kırıldı", "hasar başladı", "çözüldü")):
-                tag = "ok"
-            elif any(k in low for k in ("seçildi", "görüldü", "hedef", "bot kontrol algılandı")):
-                tag = "warn"
-            elif any(k in low for k in ("başlatıldı", "başladı", "yürünüyor", "yürüme", "tıklanıyor", "sürükleniyor", "çevriliyor", "tuşlara basılıyor")):
-                tag = "info"
-            else:
-                tag = "dim"
-            self.dbg_text.insert(tk.END, line + "\n", tag)
-        self.dbg_text.see(tk.END)
-        self.dbg_text.configure(state=tk.DISABLED)
+        self._render_log_widget(self.dbg_text, self._last_rendered_dbg_events)
+
+    def _write_bot_debug_events(self, events: list[str]) -> None:
+        if self.dbg_bot_text is None:
+            return
+        self._last_rendered_dbg_bot_events = list(events)
+        self._render_log_widget(self.dbg_bot_text, self._last_rendered_dbg_bot_events)
 
     def _on_clear_debug(self) -> None:
         self.engine.clear_debug_events()
         self._last_rendered_dbg_events = []
-        if self.dbg_text is not None:
-            self.dbg_text.configure(state=tk.NORMAL)
-            self.dbg_text.delete("1.0", tk.END)
-            self.dbg_text.configure(state=tk.DISABLED)
+        self._last_rendered_dbg_bot_events = []
+        for widget in (self.dbg_text, self.dbg_bot_text):
+            if widget is not None:
+                widget.configure(state=tk.NORMAL)
+                widget.delete("1.0", tk.END)
+                widget.configure(state=tk.DISABLED)
 
     def _on_copy_debug(self) -> None:
         titles = getattr(self, "_dbg_titles", {})
         lines = [f"{titles.get(k, k)}: {v.get()}" for k, v in self._dbg_vars.items()]
+        if self._last_rendered_dbg_bot_events:
+            lines.append("--- BOT KONTROL GÜNLÜĞÜ ---")
+            lines.extend(self._last_rendered_dbg_bot_events)
         if self._last_rendered_dbg_events:
             lines.append("--- OLAYLAR ---")
             lines.extend(self._last_rendered_dbg_events)
@@ -2027,6 +2103,23 @@ class AppGUI:
             self._render_snapshot(latest)
         elif self.engine.guard.triggered or self.engine.mode == "PAUSED_ALARM":
             self._update_banner("PAUSED_ALARM", self.engine.guard.trigger_reason or "Uyarı algılandı!")
+        else:
+            qa_live = getattr(self.engine.guard, "qa_active_status", "")
+            if qa_live:
+                self._update_banner("QA_SOLVING", qa_live)
+            elif self._last_banner_key and self._last_banner_key[0] == "QA_SOLVING":
+                self._update_banner(self.engine.mode, self.engine.sub_state)
+
+        # Keep Bot Control Log & Bot Counter live even while QA is mid-solve (no frame snapshots during QA)
+        if self._dbg_win is not None and self._dbg_win.winfo_exists():
+            if "bot_count" in self._dbg_vars:
+                bc_txt = self.engine.stats.bot_count_text()
+                if self._dbg_vars["bot_count"].get() != bc_txt:
+                    self._dbg_vars["bot_count"].set(bc_txt)
+            with self.engine._dbg_lock:
+                live_bot_ev = list(self.engine._dbg_bot_events[-80:])
+            if live_bot_ev != self._last_rendered_dbg_bot_events:
+                self._write_bot_debug_events(live_bot_ev)
 
         self.root.after(60, self._poll_ui)
 
@@ -2063,7 +2156,13 @@ class AppGUI:
 
         self.banner_frame.configure(bg=BG_CARD, highlightbackground=BORDER_SUBTLE)
         self.status_dot.configure(bg=BG_CARD)
-        if mode == "FARMING":
+        if mode == "QA_SOLVING":
+            self.banner_frame.configure(bg="#2A2212", highlightbackground="#D97706")
+            self.status_dot.configure(bg="#2A2212")
+            self.status_dot.itemconfigure(self._status_dot_oval, fill="#FBBF24")
+            self.mode_pill.configure(text="BOT ÇÖZÜLÜYOR", bg="#4A3512", fg="#FCD34D")
+            self.banner_label.configure(bg="#2A2212", fg="#FEF3C7", text=detail)
+        elif mode == "FARMING":
             self.status_dot.itemconfigure(self._status_dot_oval, fill=DOT_RUN)
             self.mode_pill.configure(text="ÇALIŞIYOR", bg=PILL_RUN_BG, fg=PILL_RUN_FG)
             self.banner_label.configure(bg=BG_CARD, fg=TEXT_PRIMARY, text=detail)
@@ -2079,12 +2178,20 @@ class AppGUI:
                 fg=TEXT_SECONDARY,
                 text="Sistem hazır — pencere seçip Başlat (Num7) veya İzle (Num9) ile devam edin",
             )
-        self._update_transport_buttons(mode)
+        self._update_transport_buttons(self.engine.mode if mode == "QA_SOLVING" else mode)
         self._update_alarm_sound_button()
 
     def _render_snapshot(self, snap: EngineSnapshot) -> None:
-        mode = "PAUSED_ALARM" if snap.alarm_triggered else snap.mode
-        detail = snap.alarm_reason if snap.alarm_triggered else snap.sub_state
+        qa_live = getattr(self.engine.guard, "qa_active_status", "")
+        if snap.alarm_triggered:
+            mode = "PAUSED_ALARM"
+            detail = snap.alarm_reason
+        elif qa_live:
+            mode = "QA_SOLVING"
+            detail = qa_live
+        else:
+            mode = snap.mode
+            detail = snap.sub_state
         self._update_banner(mode, detail)
 
         coord_str = f"{snap.player_coords[0]}, {snap.player_coords[1]}" if snap.player_coords else "—"
@@ -2106,6 +2213,8 @@ class AppGUI:
                 for k, var in self._dbg_vars.items():
                     if k in snap.debug_info:
                         var.set(snap.debug_info[k])
+            if snap.debug_bot_events != self._last_rendered_dbg_bot_events:
+                self._write_bot_debug_events(snap.debug_bot_events)
             if snap.debug_events != self._last_rendered_dbg_events:
                 self._write_debug_events(snap.debug_events)
 

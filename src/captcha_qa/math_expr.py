@@ -149,25 +149,22 @@ class _Token:
 
 
 def _label_to_op(text: str, mask_shape) -> str:
-    """Glif metnini operatöre çevirir (OCR çıktıları dahil)."""
+    """Glif metnini operatöre çevirir (RapidOCR Çince/İngilizce çıktıları dahil)."""
     t = (text or "").strip()
-    if t in ("+", "-", "−", "–", "—"):
-        return "-" if t in ("−", "–", "—") else t
+    if t in ("+", "＋", "十", "大", "土", "木", "千", "干", "t", "T", "f", "F", "†", "‡"):
+        return "+"
+    if t in ("-", "−", "–", "—", "一", "ー"):
+        return "-"
     if t in ("x", "X", "×", "✕", "*", "Y", "Х", "х"):
         return "*"
     if t in ("÷", "/", ":"):
         return "/"
-    if t in ("=", "==", "≡", "な", "二", "＝"):
+    if t in ("=", "==", "≡", "な", "二", "ニ", "＝"):
         return "="
     if t in ("?", "？"):
         return "?"
-    # OCR bazen '-' için '=' veya '~' okuyabilir; uzun yatay ince glifi kancaya bakarak ayır
     if t in ("~", "≈", "n", "rn", "m"):
         return "-"
-    if t in ("二", "ニ"):
-        return "="
-    if t in ("+", "＋"):
-        return "+"
     return t
 
 
@@ -324,6 +321,100 @@ def _color_mask(bgr) -> "np.ndarray":
     # dalga çizgileri daha soluk/ince.
     mask = (((S > 95) & (V > 140)) | ((V > 200) & (S > 50))).astype(np.uint8) * 255
     return mask
+
+
+def _glyph_boxes_outlined(expr_bgr) -> list[tuple[int, int, int, int, "np.ndarray"]]:
+    """Koyu dış kontur (V < dark_thr) tabanlı glif çıkarıcı (Alfa2'nin 5 yuvalı ifade bandı).
+
+    Dalga çizgilerinin koyu konturu yoktur; rakam ve operatörlerin tamamında
+    (+ , - , x , ÷ , = , ?) vardır. Arka plan parlaklığına göre uyarlamalı
+    eşik kullanılır (zeytin, yeşil, mor temalar).
+    """
+    import cv2
+    import numpy as np
+
+    h, w = expr_bgr.shape[:2]
+    scale = max(0.5, float(w) / 316.0)
+    hsv = cv2.cvtColor(expr_bgr, cv2.COLOR_BGR2HSV)
+    H, S, V = hsv[..., 0], hsv[..., 1], hsv[..., 2]
+    bg_v = float(np.median(V))
+    dark_thr = max(25.0, min(42.0, bg_v - 12.0))
+
+    dark = (V < dark_thr).astype(np.uint8) * 255
+    color = ((S > 85) & (V > 105)).astype(np.uint8) * 255
+
+    dark_near_col = (dark > 0) & (cv2.dilate(color, np.ones((5, 5), np.uint8)) > 0)
+    col_near_dark = (color > 0) & (
+        cv2.dilate(dark_near_col.astype(np.uint8) * 255, np.ones((9, 9), np.uint8)) > 0
+    )
+
+    col_sum = dark_near_col.sum(axis=0)
+    runs: list[tuple[int, int]] = []
+    start = None
+    for x, c in enumerate(col_sum):
+        if c >= 2:
+            if start is None:
+                start = x
+        elif start is not None:
+            runs.append((start, x))
+            start = None
+    if start is not None:
+        runs.append((start, w))
+
+    merge_gap = max(6, int(round(8 * scale)))
+    merged_x: list[tuple[int, int]] = []
+    for a, b in runs:
+        if merged_x and a - merged_x[-1][1] <= merge_gap:
+            merged_x[-1] = (merged_x[-1][0], b)
+        else:
+            merged_x.append((a, b))
+
+    min_w = max(6, int(round(8 * scale)))
+    max_w = max(50, int(round(68 * scale)))
+    min_h = max(9, int(round(12 * scale)))
+    out: list[tuple[int, int, int, int, "np.ndarray"]] = []
+    for rx0, rx1 in merged_x:
+        if (rx1 - rx0) < min_w or (rx1 - rx0) > max_w:
+            continue
+        sub_dark = dark_near_col[:, rx0:rx1]
+        sub_col = col_near_dark[:, rx0:rx1]
+        if int(sub_dark.sum()) < 20:
+            continue
+        ys, xs = np.where(sub_dark | sub_col)
+        if len(xs) < 20:
+            continue
+        cy0, cy1 = int(ys.min()), int(ys.max()) + 1
+        cx0, cx1 = max(0, rx0 + int(xs.min())), min(w, rx0 + int(xs.max()) + 1)
+        patch_col = sub_col[cy0:cy1, (cx0 - rx0):(cx1 - rx0)]
+        patch_h = H[cy0:cy1, cx0:cx1]
+        patch_s = S[cy0:cy1, cx0:cx1]
+        patch_v = V[cy0:cy1, cx0:cx1]
+        pure = patch_col & (
+            cv2.dilate(sub_dark[cy0:cy1, (cx0 - rx0):(cx1 - rx0)].astype(np.uint8) * 255,
+                       np.ones((5, 5), np.uint8)) > 0
+        )
+        h_vals = patch_h[pure] if pure.any() else patch_h[patch_col]
+        if h_vals.size < 10:
+            continue
+        hist, _ = np.histogram(h_vals, bins=36, range=(0, 180))
+        peak_h = float(np.argmax(hist) * 5 + 2.5)
+        dh = np.minimum(
+            np.abs(patch_h.astype(np.float32) - peak_h),
+            180.0 - np.abs(patch_h.astype(np.float32) - peak_h),
+        )
+        gm = ((dh <= 16.0) & (patch_s > 75) & (patch_v > 95)).astype(np.uint8) * 255
+        gys, gxs = np.where(gm > 0)
+        if len(gxs) < 18:
+            continue
+        tx0, ty0 = int(gxs.min()), int(gys.min())
+        tx1, ty1 = int(gxs.max()) + 1, int(gys.max()) + 1
+        bw_g, bh_g = tx1 - tx0, ty1 - ty0
+        # Minik nokta/dalga artıklarını ele (düz '-' çubuğunu koru)
+        if bh_g < min_h and not (bw_g >= min_w and bw_g / max(1, bh_g) >= 1.4):
+            continue
+        out.append((cx0 + tx0, cy0 + ty0, bw_g, bh_g, gm[ty0:ty1, tx0:tx1]))
+    out.sort(key=lambda t: t[0])
+    return out
 
 
 def _glyph_boxes(bgr) -> list[tuple[int, int, int, int, "np.ndarray"]]:
@@ -509,25 +600,39 @@ def _classify_math_glyph(bgr, box, mask_crop, engine) -> tuple[str, str, float]:
             return "=", "eq", best_score
         if mapped == "?":
             return "?", "question", best_score
-        # tek rakam
+        # tek veya birleşik çok haneli rakam (örn. '12')
         digits = [c for c in best_text if c.isdigit()]
         if len(digits) == 1:
             return digits[0], "number", best_score
-        if len(digits) > 1:
-            # glif kutsu tek rakam olmalı; ilkini al
-            return digits[0], "number", best_score * 0.8
+        if 2 <= len(digits) <= 3:
+            return "".join(digits), "number", best_score * 0.9
 
-    # OCR başarısız: şablon eşleşmesi (rakamlar için)
-    try:
-        from .solvers import _template_scores
-        scores = _template_scores(fm, "0123456789")
-        if scores:
-            ch = max(scores, key=scores.get)
-            sc = scores[ch]
-            if sc >= 0.35:
-                return ch, "number", float(sc)
-    except Exception:
-        pass
+    # OCR tanımadı ama orta artı (+) geometrisi varsa (yatay + dikey merkez şeritleri dolu, köşeler boş)
+    if h >= 14 and w >= 12 and 0.55 <= aspect <= 1.55:
+        mh_c, mw_c = mask_crop.shape[:2]
+        mid_row = float((mask_crop[mh_c // 3 : (2 * mh_c) // 3, :] > 0).any(axis=0).mean())
+        mid_col = float((mask_crop[:, mw_c // 3 : (2 * mw_c) // 3] > 0).any(axis=1).mean())
+        corners = float(
+            (mask_crop[: max(2, mh_c // 4), : max(2, mw_c // 4)] > 0).mean()
+            + (mask_crop[: max(2, mh_c // 4), -max(2, mw_c // 4) :] > 0).mean()
+            + (mask_crop[-max(2, mh_c // 4) :, : max(2, mw_c // 4)] > 0).mean()
+            + (mask_crop[-max(2, mh_c // 4) :, -max(2, mw_c // 4) :] > 0).mean()
+        ) / 4.0
+        if mid_row >= 0.72 and mid_col >= 0.72 and corners <= 0.18:
+            return "+", "op", 0.78
+
+    # OCR başarısız: şablon eşleşmesi (yalnızca gerçek rakam boyutundaysa — minik benekleri rakam sanma!)
+    if w >= 10 and h >= 12:
+        try:
+            from .solvers import _template_scores
+            scores = _template_scores(fm, "0123456789")
+            if scores:
+                ch = max(scores, key=scores.get)
+                sc = scores[ch]
+                if sc >= 0.40:
+                    return ch, "number", float(sc)
+        except Exception:
+            pass
     return "", "none", 0.0
 
 
@@ -563,7 +668,7 @@ def find_keypad_in_modal(modal_bgr, engine) -> dict[str, tuple[int, int]]:
         elif low in ("sil", "tamam", "ok", "enter", "onay", "gönder", "gonder"):
             target = "tamam" if low in ("tamam", "ok", "enter", "onay", "gönder", "gonder") else "sil"
             keys.setdefault(target, (int(cx), int(cy)))
-    keys = _complete_keypad(keys)
+    keys = _complete_keypad(keys, img_size=(mw, mh))
     # 'tamam' yoksa son satır sağ sütundan tahmin et
     if "tamam" not in keys:
         digs = {k: v for k, v in keys.items() if len(k) == 1 and k.isdigit()}
@@ -606,11 +711,14 @@ def solve_math_expression(
     mh, mw = modal_bgr.shape[:2]
 
     # ifade bandı: başlığın altı, tuş takımının üstü
-    ey0, ey1 = int(mh * 0.20), int(mh * 0.45)
+    ey0, ey1 = int(mh * 0.18), int(mh * 0.46)
     expr_bgr = modal_bgr[ey0:ey1, :]
 
-    # glifleri bul
-    boxes = _glyph_boxes(expr_bgr)
+    # glifleri bul: önce koyu kontur tabanlı çıkarıcı (dalga çizgilerine dayanıklı);
+    # 3'ten az yuva bulunursa eski renk tabanlı yönteme düş.
+    boxes = _glyph_boxes_outlined(expr_bgr)
+    if len(boxes) < 3:
+        boxes = _glyph_boxes(expr_bgr)
     tokens: list[_Token] = []
     for bx, by, bw, bh, mask_crop in boxes:
         label, kind, conf = _classify_math_glyph(expr_bgr, (bx, by, bw, bh), mask_crop, engine)
@@ -637,6 +745,16 @@ def solve_math_expression(
             tok.label, tok.kind = "?", "question"
 
     expr, value, notes = evaluate_tokens(tokens)
+    # Alfa2 tuş takımında '-' tuşu yoktur; sonuç negatif çıktıysa ve tek operatör
+    # düz '-' olamayacak kadar yüksekse (bh >= 13 px) dalga kaplı '+' yanlışlıkla '-' okunmuştur.
+    if value is not None and value < 0:
+        op_toks = [t for t in _tokens_before_eq(tokens) if t.kind == "op"]
+        if len(op_toks) == 1 and op_toks[0].label == "-":
+            op_h = op_toks[0].box[3] - op_toks[0].box[1]
+            if op_h >= 13:
+                op_toks[0].label = "+"
+                expr, value, notes = evaluate_tokens(tokens)
+                result.notes.append("negatif sonuç + yüksek operatör -> '+' düzeltmesi")
     result.expression = expr
     result.expression_debug.append(f"tokens: {[(t.label, t.kind, t.x) for t in sorted(tokens, key=lambda t: t.x)]}")
     if notes:

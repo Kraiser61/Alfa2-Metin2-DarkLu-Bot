@@ -14,7 +14,7 @@ class QAConfig:
     """QA Tester yapılandırması."""
 
     # Ana anahtar: QA tester etkin mi?
-    qa_enabled: bool = False
+    qa_enabled: bool = True
 
     # OCR ayarları
     ocr_mode: str = "onnx"  # onnx | win_ocr | hybrid

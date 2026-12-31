@@ -484,9 +484,12 @@ class BotCheckGuard:
         self._frame_origin: tuple[int, int] = (0, 0)
         self._input_releaser: Optional[Callable[[], None]] = None
         self._event_logger: Optional[Callable[[str], None]] = None
+        self._on_qa_solved: Optional[Callable[[str, int], None]] = None
         self._qa_last_attempt_ts: float = 0.0
         self._qa_solved_count: int = 0
         self._qa_retry_after_ts: float = 0.0
+        self._qa_fg_fail_count: int = 0
+        self.qa_active_status: str = ""  # Arayüz bilgi bandı için canlı QA çözüm durumu
         try:
             from .window_capture import WindowCapture
             self._qa_capture = WindowCapture()
@@ -502,8 +505,29 @@ class BotCheckGuard:
         self._input_releaser = callback
 
     def set_event_logger(self, callback: Optional[Callable[[str], None]]) -> None:
-        """Attach a callback (e.g. BotEngine._dbg) to show simple Turkish QA actions in the Live Debugger."""
+        """Attach a callback (e.g. BotEngine._dbg_bot) to show simple Turkish QA actions in the Live Debugger."""
         self._event_logger = callback
+
+    def set_on_qa_solved(self, callback: Optional[Callable[[str, int], None]]) -> None:
+        """Attach a callback invoked as callback(test_type, attempts) whenever QA solves a bot check."""
+        self._on_qa_solved = callback
+
+    def _record_qa_solved(self, ttype: str, attempts: int, context: str = "çözüldü ve doğrulandı") -> None:
+        self._qa_clear_trigger(snooze_sec=0.35, chat_snooze_sec=60.0)
+        self._qa_solved_count += 1
+        logger.info(
+            "QA tester: bot kontrolü (%s) %s (deneme=%d; toplam=%d); alarm iptal",
+            ttype, context, attempts, self._qa_solved_count,
+        )
+        self._emit_qa_event(
+            f"Bot kontrol çözüldü ({self._qa_type_label(ttype)}, {attempts}. deneme) -> devam ediliyor"
+        )
+        cb = self._on_qa_solved
+        if cb is not None:
+            try:
+                cb(str(ttype or ""), int(attempts))
+            except Exception:
+                pass
 
     def _emit_qa_event(self, msg: str) -> None:
         cb = self._event_logger
@@ -899,13 +923,46 @@ class BotCheckGuard:
                 logger.warning("QA: taze kare alınamadı: %s", exc)
         return fallback_frame, self._frame_origin
 
-    def _qa_ensure_foreground(self, hwnd: Optional[int]) -> bool:
+    @staticmethod
+    def _is_hwnd_or_root_foreground(hwnd: int) -> bool:
+        import ctypes
+        from .window_capture import is_window_foreground
+        if is_window_foreground(hwnd):
+            return True
         try:
-            from .window_capture import bring_window_to_front, is_window_foreground
-            if hwnd is not None and not is_window_foreground(hwnd):
+            u32 = ctypes.windll.user32
+            fg = int(u32.GetForegroundWindow() or 0)
+            if not fg:
+                return False
+            ga_root = 2
+            fg_root = int(u32.GetAncestor(fg, ga_root) or fg)
+            tgt_root = int(u32.GetAncestor(int(hwnd), ga_root) or int(hwnd))
+            return fg_root == tgt_root
+        except Exception:
+            return False
+
+    def _qa_ensure_foreground(self, hwnd: Optional[int]) -> bool:
+        if hwnd is None:
+            return True
+        try:
+            import ctypes
+            from .window_capture import bring_window_to_front
+            if self._is_hwnd_or_root_foreground(hwnd):
+                return True
+            for attempt in range(3):
+                if attempt >= 1:
+                    # Windows 11 ön plan kilidini aşmak için güvenli Alt dokunuşu
+                    try:
+                        u32 = ctypes.windll.user32
+                        u32.keybd_event(0x12, 0, 0, 0)
+                        u32.keybd_event(0x12, 0, 2, 0)
+                    except Exception:
+                        pass
                 bring_window_to_front(hwnd)
-                time.sleep(0.25)
-                return bool(is_window_foreground(hwnd))
+                time.sleep(0.20)
+                if self._is_hwnd_or_root_foreground(hwnd):
+                    return True
+            return False
         except Exception as exc:
             logger.warning("QA: pencere öne getirilemedi: %s", exc)
         return True
@@ -1012,6 +1069,7 @@ class BotCheckGuard:
             self._check_gen += 1
             self.triggered = False
             self.trigger_reason = ""
+            self._qa_fg_fail_count = 0
             self._last_ocr_ts = now
             self._snooze_until_ts = (now + snooze_sec) if snooze_sec > 0 else 0.0
             if chat_snooze_sec > 0:
@@ -1110,10 +1168,24 @@ class BotCheckGuard:
 
             hwnd = self._target_hwnd
             if hwnd is not None and not self._qa_ensure_foreground(hwnd):
-                logger.warning("QA: oyun penceresi öne getirilemedi; alarm yedeğine düşülüyor")
+                self._qa_fg_fail_count += 1
+                if self._qa_fg_fail_count < 3:
+                    self._qa_retry_after_ts = time.time() + 1.0
+                    logger.warning(
+                        "QA: oyun penceresi öne getirilemedi (%d/3); 1sn sonra yeniden denenecek",
+                        self._qa_fg_fail_count,
+                    )
+                    self._emit_qa_event(
+                        f"Bot kontrol: Oyun penceresi öne getirilemedi ({self._qa_fg_fail_count}/3), tekrar deneniyor"
+                    )
+                    return "skip"
+                self._qa_fg_fail_count = 0
+                logger.warning("QA: oyun penceresi 3 denemede öne getirilemedi; alarm yedeğine düşülüyor")
                 self._emit_qa_event("Bot kontrol: Oyun penceresi öne getirilemedi, alarm veriliyor")
                 return "failed"
+            self._qa_fg_fail_count = 0
 
+            self.qa_active_status = "Bot kontrol algılandı, soru okunuyor..."
             # Sabırlı çözüm döngüsü: yanlış cevapta yeni soru gelebildiği için
             # alarmı hemen çalmaz. Ancak solve_max_attempts veya alarm_after_sec
             # aşılırsa (ör. 12 deneme / 60 sn) güvenli yedek olarak "failed" döner
@@ -1140,15 +1212,7 @@ class BotCheckGuard:
                         self._emit_qa_event("Bot kontrol: Ekranda pencere yok (sohbet yazısı), devam ediliyor")
                         return "skip"
                     # tıklamalarımızdan sonra modal kayboldu -> çözüldü
-                    self._qa_clear_trigger(snooze_sec=0.35, chat_snooze_sec=60.0)
-                    self._qa_solved_count += 1
-                    logger.info(
-                        "QA tester: bot kontrolü (%s) çözüldü ve doğrulandı (deneme=%d; toplam=%d); alarm iptal",
-                        last_type, attempt + 1, self._qa_solved_count,
-                    )
-                    self._emit_qa_event(
-                        f"Bot kontrol çözüldü ({self._qa_type_label(last_type)}, {attempt + 1}. deneme) -> devam ediliyor"
-                    )
+                    self._record_qa_solved(last_type, attempt + 1)
                     return "solved"
 
                 # Zaman bütçesi kontrolü (önce modal kapandı mı kontrol edildi ki çözülen testte alarm çalmasın)
@@ -1187,6 +1251,7 @@ class BotCheckGuard:
                     if can_undo:
                         last_badge_count = badge_count
                         undo_clicks += 1
+                        self.qa_active_status = "Bot çözülüyor — Önceki yanlış seçim temizleniyor"
                         logger.info(
                             "QA: 'Yanlış cevap' + %d sarı rozet algılandı; 'Geri al'a tıklanıyor (deneme=%d, merkez=%s)",
                             badge_count, attempt + 1, undo_c,
@@ -1240,16 +1305,19 @@ class BotCheckGuard:
                 if ttype not in self._QA_SOLVABLE_TYPES:
                     logger.warning("QA: bilinmeyen test tipi %r (başlık=%r); alarm çalmadan taze kareyle tekrar denenecek", ttype, result.instruction)
                     self._emit_qa_event("Bot kontrol: Soru tipi anlaşılamadı, tekrar okunuyor")
+                    self.qa_active_status = f"Bot çözülüyor — Soru tekrar okunuyor (deneme {attempt + 1})..."
                     time.sleep(1.0)
                     continue
                 supported = list(getattr(qa_cfg, "supported_test_types", []) or [])
                 if supported and ttype not in supported:
                     logger.warning("QA: '%s' tipi config'te kapalı; alarm çalmadan tekrar denenecek", ttype)
                     self._emit_qa_event(f"Bot kontrol: {self._qa_type_label(ttype)} ayarlardan kapalı")
+                    self.qa_active_status = f"Bot kontrol — {self._qa_type_label(ttype)} kapalı"
                     time.sleep(1.0)
                     continue
 
                 self._emit_qa_event(f"Bot kontrol algılandı: {self._qa_type_label(ttype)} (deneme {attempt + 1})")
+                self.qa_active_status = f"Bot çözülüyor — {self._qa_type_label(ttype)} (deneme {attempt + 1})"
 
                 # Farming sırasında basılı tutulan tuşlar varsa bırak
                 if self._input_releaser is not None:
@@ -1273,6 +1341,7 @@ class BotCheckGuard:
                 if not ok:
                     if err:
                         logger.warning("%s (deneme=%d); yeniden denenecek", err, attempt + 1)
+                    self.qa_active_status = f"Bot çözülüyor — {self._qa_type_label(ttype)} tekrar deneniyor (deneme {attempt + 1})..."
                     time.sleep(0.7)
                     continue
                 logger.info("QA: %s çözümü uygulandı (%s); doğrulanıyor...", ttype, summary)
@@ -1294,18 +1363,11 @@ class BotCheckGuard:
                         or self._check_alfa2_modal_box(verify_frame) is not None
                     )
                 if not still:
-                    self._qa_clear_trigger(snooze_sec=0.35, chat_snooze_sec=60.0)
-                    self._qa_solved_count += 1
-                    logger.info(
-                        "QA tester: bot kontrolü (%s) çözüldü ve doğrulandı (deneme=%d; toplam=%d); alarm iptal",
-                        ttype, attempt + 1, self._qa_solved_count,
-                    )
-                    self._emit_qa_event(
-                        f"Bot kontrol çözüldü ({self._qa_type_label(ttype)}, {attempt + 1}. deneme) -> devam ediliyor"
-                    )
+                    self._record_qa_solved(ttype, attempt + 1)
                     return "solved"
                 logger.warning("QA: tıklama sonrası modal hâlâ görünüyor (%s, %s); düzeltip yeniden denenecek (deneme=%d)", ttype, summary, attempt + 1)
                 self._emit_qa_event("Bot kontrol: Pencere kapanmadı, tekrar deneniyor")
+                self.qa_active_status = f"Bot çözülüyor — Yeni soru okunuyor (deneme {attempt + 2})..."
 
             # Son güvenlik kontrolü: son deneme tam bu sırada modalı kapattıysa alarm çalma
             final_frame, _ = self._qa_snapshot(last_frame, hwnd)
@@ -1313,15 +1375,7 @@ class BotCheckGuard:
                 self._qa_find_dialog_box(final_frame) is None
                 and self._check_alfa2_modal_box(final_frame) is None
             ):
-                self._qa_clear_trigger(snooze_sec=0.35, chat_snooze_sec=60.0)
-                self._qa_solved_count += 1
-                logger.info(
-                    "QA tester: bot kontrolü (%s) son kontrolde çözüldü (deneme=%d; toplam=%d); alarm iptal",
-                    last_type, attempts_done, self._qa_solved_count,
-                )
-                self._emit_qa_event(
-                    f"Bot kontrol çözüldü ({self._qa_type_label(last_type)}, {attempts_done}. deneme) -> devam ediliyor"
-                )
+                self._record_qa_solved(last_type, attempts_done, context="son kontrolde çözüldü")
                 return "solved"
 
             elapsed_qa = time.time() - loop_started_ts
@@ -1335,8 +1389,10 @@ class BotCheckGuard:
             return "failed"
         except Exception as exc:
             logger.error("QA solver hatası: %s", exc, exc_info=True)
+            self._emit_qa_event(f"Bot kontrol: Çözüm sırasında hata oluştu ({exc}), alarm veriliyor")
             return "failed"
         finally:
+            self.qa_active_status = ""
             self._qa_lock.release()
 
     def check_frame_async(
@@ -1502,6 +1558,7 @@ class BotCheckGuard:
             self._check_gen += 1
             self.triggered = False
             self.trigger_reason = ""
+            self._qa_fg_fail_count = 0
             self._last_ocr_ts = now
             self._snooze_until_ts = (now + snooze_sec) if snooze_sec > 0 else 0.0
             if chat_snooze_sec > 0:

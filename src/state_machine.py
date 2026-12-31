@@ -39,12 +39,26 @@ class SessionStats:
     stones_broken: int = 0
     total_stone_kill_sec: float = 0.0
     bot_check_count: int = 0
+    bot_check_solved: int = 0
+    bot_check_failed: int = 0
 
     def reset(self) -> None:
         self.active_farm_sec = 0.0
         self.stones_broken = 0
         self.total_stone_kill_sec = 0.0
         self.bot_check_count = 0
+        self.bot_check_solved = 0
+        self.bot_check_failed = 0
+
+    def bot_count_text(self) -> str:
+        if self.bot_check_count <= 0:
+            return "0"
+        parts: list[str] = []
+        if self.bot_check_solved > 0:
+            parts.append(f"{self.bot_check_solved} çözüldü")
+        if self.bot_check_failed > 0:
+            parts.append(f"{self.bot_check_failed} alarm")
+        return f"{self.bot_check_count} ({', '.join(parts)})" if parts else str(self.bot_check_count)
 
     def elapsed_hhmm(self) -> str:
         total_min = int(max(0.0, self.active_farm_sec)) // 60
@@ -84,6 +98,7 @@ class EngineSnapshot:
     stats_text: str = ""
     debug_info: dict[str, str] = field(default_factory=dict)
     debug_events: list[str] = field(default_factory=list)
+    debug_bot_events: list[str] = field(default_factory=list)
 
 
 class BotEngine:
@@ -107,7 +122,8 @@ class BotEngine:
         self.guard = BotCheckGuard(config)
         self.input = InputController()
         self.guard.set_on_alarm(self.input.abort_event.set)
-        self.guard.set_event_logger(self._dbg)
+        self.guard.set_event_logger(self._dbg_bot)
+        self.guard.set_on_qa_solved(self._on_qa_solved)
         # QA otomatik çözümü sırasında basılı tuşları bırakabilsin
         try:
             self.guard.set_input_releaser(self.input.release_all)
@@ -166,6 +182,9 @@ class BotEngine:
         self._dbg_events: list[str] = []
         self._dbg_last_msg: str = ""
         self._dbg_last_msg_ts: float = 0.0
+        self._dbg_bot_events: list[str] = []
+        self._dbg_bot_last_msg: str = ""
+        self._dbg_bot_last_msg_ts: float = 0.0
         self._dbg_last_ocr: str = "—"
         self._dbg_last_status: TargetStatus = TargetStatus()
         self._dbg_world_scroll: bool = False
@@ -246,10 +265,31 @@ class BotEngine:
             if len(self._dbg_events) > 150:
                 self._dbg_events = self._dbg_events[-150:]
 
+    def _dbg_bot(self, msg: str) -> None:
+        """Append a clean timestamped Turkish bot-check/QA event line to the dedicated Debugger bot log."""
+        now = time.time()
+        with self._dbg_lock:
+            if msg == self._dbg_bot_last_msg and (now - self._dbg_bot_last_msg_ts) < 1.5:
+                return
+            self._dbg_bot_last_msg = msg
+            self._dbg_bot_last_msg_ts = now
+            stamp = datetime.now().strftime("%H:%M:%S")
+            self._dbg_bot_events.append(f"[{stamp}] {msg}")
+            if len(self._dbg_bot_events) > 150:
+                self._dbg_bot_events = self._dbg_bot_events[-150:]
+
+    def _on_qa_solved(self, _ttype: str, _attempts: int) -> None:
+        """Increment total and solved bot-control counters whenever QA solves a check automatically."""
+        with self._lock:
+            self.stats.bot_check_count += 1
+            self.stats.bot_check_solved += 1
+
     def clear_debug_events(self) -> None:
         with self._dbg_lock:
             self._dbg_events.clear()
             self._dbg_last_msg = ""
+            self._dbg_bot_events.clear()
+            self._dbg_bot_last_msg = ""
 
     def _is_game_center_visible(self, captured: CapturedFrame) -> bool:
         """Return True only if the game window's center is NOT physically covered by Terminal/Browser/GUI."""
@@ -414,7 +454,7 @@ class BotEngine:
             with self._lock:
                 self.sub_state = "Ses Susturuldu (Çözünce Devam)"
                 self.status_text = "Alarm sesi susturuldu. Doğrulamayı elle tamamlayın; çözünce otomatik devam eder (iptal: Num8)."
-            self._dbg("Alarm sesi susturuldu (çözünce otomatik devam aktif)")
+            self._dbg_bot("Alarm sesi susturuldu (elle çözülünce devam edilecek)")
             self._emit_snapshot(None, [], None, False, 0.0, 0.0)
             return
         self.guard.acknowledge_and_reset(snooze_sec=25.0)
@@ -558,13 +598,15 @@ class BotEngine:
                 "motion": motion_s,
                 "stones": stones_s,
                 "vitals": self.stats.stones_text_per_min(),
-                "bot_count": str(self.stats.bot_check_count),
+                "bot_count": self.stats.bot_count_text(),
             }
             with self._dbg_lock:
                 dbg_ev = list(self._dbg_events[-80:])
+                dbg_bot_ev = list(self._dbg_bot_events[-80:])
         else:
             dbg_info = {}
             dbg_ev = []
+            dbg_bot_ev = []
 
         snap = EngineSnapshot(
             mode=self.mode,
@@ -584,6 +626,7 @@ class BotEngine:
             stats_text=self.stats.summary_text(),
             debug_info=dbg_info,
             debug_events=dbg_ev,
+            debug_bot_events=dbg_bot_ev,
         )
         try:
             self.on_snapshot(snap)
@@ -595,15 +638,18 @@ class BotEngine:
         self.input.release_all()
         self.grabber.pause()
         with self._lock:
-            if self.mode != "PAUSED_ALARM":
+            newly_entered = self.mode != "PAUSED_ALARM"
+            if newly_entered:
                 self._alarm_prev_mode = self.mode
+                self.stats.bot_check_count += 1
+                self.stats.bot_check_failed += 1
             self._alarm_clear_since_ts = 0.0
             self._alarm_last_watch_ts = time.time()
             self.mode = "PAUSED_ALARM"
             self.sub_state = "BOT KONTROL ALARMI (QA çözemedi)!"
             self.status_text = f"DURDURULDU: {self.guard.trigger_reason} — QA çözemedi; doğrulamayı elle tamamlayın (çözünce otomatik devam eder)!"
-            self.stats.bot_check_count += 1
-        self._dbg(f"Alarm (#{self.stats.bot_check_count}, QA yedeği): {self.guard.trigger_reason}")
+        self._dbg_bot(f"Alarm (#{self.stats.bot_check_count}, QA çözemedi): {self.guard.trigger_reason}")
+        self._dbg("Bot kontrol alarmı -> durduruldu")
         logger.warning("Bot check alarm triggered (QA fallback): %s", self.guard.trigger_reason)
 
     def _poll_alarm_auto_resume(self, now_wall: Optional[float] = None) -> bool:
@@ -644,7 +690,8 @@ class BotEngine:
         if self.mode != "PAUSED_ALARM" or self._alarm_prev_mode != "FARMING":
             return False
 
-        self._dbg("Doğrulama çözüldü -> otomatik devam ediliyor")
+        self._dbg_bot("Doğrulama elle çözüldü -> otomatik devam ediliyor")
+        self._dbg("Bot kontrolü bitti -> otomatik devam ediliyor")
         logger.info("Bot check cleared manually; auto-resuming FARMING (60s bottom-chat snooze).")
         # Mute only the old bottom-chat warning for 60s; modal/title detection resumes after 2.0s!
         self.start_farming(bring_front=False, chat_snooze_sec=60.0)
@@ -677,15 +724,23 @@ class BotEngine:
             self._abandoned_panel_ignore_until = time.time() + ignore_panel_sec
         self._farm_state = "SEARCHING"
 
-    def _stop_character(self, hwnd: Optional[int], hold_sec: float = 0.25) -> None:
-        """Release held movement/turn keys and hold 's' long enough to break Alfa2 auto-approach."""
+    def _stop_character(self, captured: CapturedFrame, hold_sec: float = 0.20) -> None:
+        """Cancel Alfa2 click-to-move auto-approach via an empty ground click at the character's feet, then brake."""
+        hwnd = captured.hwnd
         if hasattr(self.input, "key_up"):
             for k in ("w", "q", "e"):
                 try:
                     self.input.key_up(k)
                 except Exception:
                     pass
-        self.input.hold_key("s", hold_sec, hwnd)
+        if not (self.guard.triggered or self.mode == "PAUSED_ALARM"):
+            fx = captured.width // 2
+            fy = min(captured.height - 40, captured.height // 2 + max(10, int(captured.height * 0.022)))
+            sx, sy = captured.frame_to_screen(fx, fy)
+            self.input.left_click(sx, sy, hwnd, jitter_px=2, clicks=1, fast=True)
+            time.sleep(0.08)
+        if hold_sec > 0.0:
+            self.input.hold_key("s", hold_sec, hwnd)
 
     def _close_target_panel(self, captured: CapturedFrame) -> bool:
         """Click the far-right [X] icon on the open target HP panel and verify it closed (max 2 clicks)."""
@@ -726,9 +781,9 @@ class BotEngine:
         self._dbg("Üst hedef paneli (X) kapatılamadı, devam ediliyor")
         return clicked_any
 
-    def _stop_and_close_target(self, captured: CapturedFrame, hold_sec: float = 0.25) -> bool:
-        """Stop walking FIRST (breaks auto-run), settle briefly, then close the top target HP bar via [X]."""
-        self._stop_character(captured.hwnd, hold_sec=hold_sec)
+    def _stop_and_close_target(self, captured: CapturedFrame, hold_sec: float = 0.20) -> bool:
+        """Stop walking FIRST (ground click at character + brake), settle briefly, then close the top target HP bar via [X]."""
+        self._stop_character(captured, hold_sec=hold_sec)
         time.sleep(0.06)
         return self._close_target_panel(captured)
 

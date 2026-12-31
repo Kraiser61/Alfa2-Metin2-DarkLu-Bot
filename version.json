@@ -1,9 +1,9 @@
 {
-    "version":  "4.0.11",
+    "version":  "4.0.12",
     "repo":  "Kraiser61/Alfa2-Metin2-DarkLu-Bot",
     "version_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/latest/download/version.json",
-    "zip_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/download/v4.0.11/darklu_patch_v4.0.11.zip",
-    "sha256":  "8DF5688523F4D5618C337FFBBD47294B6609B4CA924CC52AEEF6FE550C873FE0",
+    "zip_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/download/v4.0.12/darklu_patch_v4.0.12.zip",
+    "sha256":  "FE289EFF819AAEE97C406864CDA3AD6B1587782DE4B46D0D168E5F7677416584",
     "deps_changed":  false,
-    "notes":  "QA: sayi Geri al dongusu ve sari rozet duzeltmesi, rakam_yaz cok gecisli OCR/glif iyilestirmesi, sayma dalga bolme + Lab NCC, islem 6.7x hizlandirma, sabirli alarm eskalasyonu (12 deneme / 60 sn). Hedef terk ederken once dur + X kapat dogrulamasi. CUDA ve AsyncFrameGrabber optimizasyonlari."
+    "notes":  "QA: islem (toplama/cikarma) ve rakam_yaz (mor tema + glif) okuma iyilestirmesi, farkli esya cerceve duzeltmesi, on plan odaklanma ve varsayilan qa_enabled guvenligi. Arayuz: canli BOT COZULUYOR durum bandi, otomatik cozumde bot sayaci guncellemesi, Debugger icinde ayri Bot Kontrol Gunlugu. Metin vazgecme proseduru: once karakterin oldugu yere bos tik + fren + X kapatma."
 }
