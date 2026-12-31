@@ -1021,18 +1021,23 @@ class TargetHpPctReader:
         bx: int,
         by: int,
         ref_bar_pct: Optional[float] = None,
+        scale: float = 1.0,
     ) -> Optional[float]:
-        """Read '%XX.X' from [bx-64 .. bx-3, by-5 .. by+14]; cross-checks against ref_bar_pct if given."""
+        """Read '%XX.X' from [bx-64*s .. bx-3*s, by-5*s .. by+14*s]; normalizes scaled DPI crops to 100%."""
         if frame_bgr is None or frame_bgr.size == 0:
             return None
         h, w = frame_bgr.shape[:2]
-        x1 = max(0, bx - 64)
-        x2 = max(x1 + 1, bx - 3)
-        y1 = max(0, by - 5)
-        y2 = min(h, by + 14)
-        if (x2 - x1) < 35 or (y2 - y1) < 12:
+        s = max(0.65, min(2.0, float(scale)))
+        x1 = max(0, bx - int(round(64 * s)))
+        x2 = max(x1 + 1, bx - int(round(3 * s)))
+        y1 = max(0, by - int(round(5 * s)))
+        y2 = min(h, by + int(round(14 * s)))
+        if (x2 - x1) < int(round(30 * s)) or (y2 - y1) < int(round(10 * s)):
             return None
         roi = frame_bgr[y1:y2, x1:x2]
+        if abs(s - 1.0) > 0.04:
+            interp = cv2.INTER_AREA if s > 1.0 else cv2.INTER_CUBIC
+            roi = cv2.resize(roi, (61, 19), interpolation=interp)
         b, g, r = cv2.split(roi)
         min_c = np.minimum(np.minimum(r, g), b)
         sat = np.maximum(np.maximum(r, g), b) - min_c
@@ -1082,7 +1087,7 @@ class TargetPanelTracker:
             if img is not None and img.size > 0:
                 self._tmpl_gray = img
                 th, tw = img.shape[:2]
-                for scale in (1.0, 0.85, 1.15, 0.72, 1.30):
+                for scale in (1.0, 1.25, 1.50, 0.85, 1.15, 0.72, 1.30):
                     sw = max(12, int(round(tw * scale)))
                     sh = max(4, int(round(th * scale)))
                     tmpl = (
@@ -1096,10 +1101,26 @@ class TargetPanelTracker:
                     )
                     self._scaled_tmpls.append((sw, sh, tmpl))
         self._ix_tmpl_gray: Optional[np.ndarray] = None
+        self._scaled_ix_tmpls: list[tuple[float, int, int, np.ndarray]] = []
         if ix_template_path.exists():
             img_ix = cv2.imread(str(ix_template_path), cv2.IMREAD_GRAYSCALE)
             if img_ix is not None and img_ix.size > 0:
                 self._ix_tmpl_gray = img_ix
+                ith, itw = img_ix.shape[:2]
+                for scale in (1.0, 1.25, 1.50, 0.85, 1.15, 1.75):
+                    sw = max(10, int(round(itw * scale)))
+                    sh = max(8, int(round(ith * scale)))
+                    tmpl_ix = (
+                        img_ix
+                        if scale == 1.0
+                        else cv2.resize(
+                            img_ix,
+                            (sw, sh),
+                            interpolation=cv2.INTER_AREA if scale < 1.0 else cv2.INTER_CUBIC,
+                        )
+                    )
+                    self._scaled_ix_tmpls.append((scale, sw, sh, tmpl_ix))
+        self._ix_scale: float = 1.0
         self._pct_reader = TargetHpPctReader()
         self._lock = threading.RLock()
         self.reset()
@@ -1133,85 +1154,113 @@ class TargetPanelTracker:
         return cv2.bitwise_or(m1, m2)
 
     @classmethod
-    def _measure_ix_inner_bar_pct(cls, frame_bgr: np.ndarray, bx: int, by: int) -> Optional[float]:
-        """Measure Alfa2 [i][X]-anchored inner HP bar fill at row by+2, cols bx+12..bx+118 (106 px, no bezel)."""
+    def _measure_ix_inner_bar_pct(cls, frame_bgr: np.ndarray, bx: int, by: int, scale: float = 1.0) -> Optional[float]:
+        """Measure Alfa2 [i][X]-anchored inner HP bar fill (106*s px, no bezel; supports 100%..175% DPI)."""
         if frame_bgr is None or frame_bgr.size == 0:
             return None
         h, w = frame_bgr.shape[:2]
-        y1 = by + 2
-        x1 = bx + 12
-        x2 = bx + 118
-        if y1 < 0 or y1 >= h or x1 < 0 or x2 > w or (x2 - x1) != 106:
+        s = max(0.65, min(2.0, float(scale)))
+        y1 = by + max(1, int(round(2 * s)))
+        x1 = bx + int(round(12 * s))
+        x2 = bx + int(round(118 * s))
+        span = x2 - x1
+        if y1 < 0 or y1 >= h or x1 < 0 or x2 > w or span < 20:
             return None
         strip = frame_bgr[y1 : y1 + 1, x1:x2]
         rm = cls._red_mask(strip, sat_min=80, val_min=65)
         inner_px = int(np.sum(rm > 0))
-        return round(min(100.0, max(0.0, (inner_px / 106.0) * 100.0)), 1)
+        return round(min(100.0, max(0.0, (inner_px / float(span)) * 100.0)), 1)
 
     def _match_ix_anchor(
         self, frame_bgr: np.ndarray, search_rect: Optional[tuple[int, int, int, int]] = None
     ) -> tuple[float, int, int]:
-        """Match constant [i][X] panel buttons; returns (score, ix_x, ix_y) in full-frame coords."""
-        if self._ix_tmpl_gray is None or frame_bgr is None or frame_bgr.size == 0:
+        """Multi-scale match for constant [i][X] panel buttons (100%..175% DPI); checks cached scale first (~0.5ms)."""
+        if not self._scaled_ix_tmpls or frame_bgr is None or frame_bgr.size == 0:
             return 0.0, 0, 0
         h, w = frame_bgr.shape[:2]
-        th, tw = self._ix_tmpl_gray.shape[:2]
         if search_rect is None:
-            sx1, sx2 = int(w * 0.35), int(w * 0.72)
-            sy1, sy2 = 28, min(h, 92)
+            sx1, sx2 = int(w * 0.30), int(w * 0.76)
+            sy1, sy2 = max(16, int(h * 0.02)), min(h, max(135, int(h * 0.14)))
         else:
             sx1, sy1, sx2, sy2 = search_rect
             sx1, sy1 = max(0, sx1), max(0, sy1)
             sx2, sy2 = min(w, sx2), min(h, sy2)
-        if (sx2 - sx1) < tw or (sy2 - sy1) < th:
+        bw_s, bh_s = sx2 - sx1, sy2 - sy1
+        if bw_s < 16 or bh_s < 10:
             return 0.0, 0, 0
         band_g = cv2.cvtColor(frame_bgr[sy1:sy2, sx1:sx2], cv2.COLOR_BGR2GRAY)
-        res = cv2.matchTemplate(band_g, self._ix_tmpl_gray, cv2.TM_CCOEFF_NORMED)
-        _, max_val, _, max_loc = cv2.minMaxLoc(res)
-        return float(max_val), sx1 + int(max_loc[0]), sy1 + int(max_loc[1])
+
+        # Önce son eşleşen ölçeği dene (%100 DPI'da sıfır ek maliyet)
+        ordered = sorted(self._scaled_ix_tmpls, key=lambda item: 0 if abs(item[0] - self._ix_scale) < 0.02 else 1)
+        best_val, best_x, best_y, best_s = 0.0, 0, 0, self._ix_scale
+        for sc, tw, th, tmpl in ordered:
+            if bw_s < tw or bh_s < th:
+                continue
+            res = cv2.matchTemplate(band_g, tmpl, cv2.TM_CCOEFF_NORMED)
+            _, max_val, _, max_loc = cv2.minMaxLoc(res)
+            val = float(max_val)
+            if val > best_val:
+                best_val = val
+                best_x = sx1 + int(max_loc[0])
+                best_y = sy1 + int(max_loc[1])
+                best_s = sc
+            if val >= 0.68:
+                break
+        if best_val >= 0.52:
+            self._ix_scale = best_s
+        return best_val, best_x, best_y
 
     def get_close_button_pos(self, frame_bgr: Optional[np.ndarray] = None) -> Optional[tuple[int, int]]:
         """Return frame-space (x, y) center of the [X] close icon on Alfa2's top-center target panel."""
-        # Measured on panel_ix.png (20x37) and real sample1.png: [X] center sits at (+36, +10) from template origin.
-        x_dx, x_dy = 36, 10
         with self._lock:
             if frame_bgr is not None and frame_bgr.size > 0:
                 h, w = frame_bgr.shape[:2]
                 if self._ix_tmpl_gray is None:
                     return None
                 if self._locked_via_ix and self._ix_pos is not None:
-                    th_ix, tw_ix = self._ix_tmpl_gray.shape[:2]
+                    s = self._ix_scale
+                    th_ix = int(round(self._ix_tmpl_gray.shape[0] * s))
+                    tw_ix = int(round(self._ix_tmpl_gray.shape[1] * s))
                     ox, oy = self._ix_pos
+                    pad_x, pad_y = int(round(42 * s)), int(round(6 * s))
                     sc, nx, ny = self._match_ix_anchor(
-                        frame_bgr, (ox - 42, oy - 6, ox + tw_ix + 42, oy + th_ix + 6)
+                        frame_bgr, (ox - pad_x, oy - pad_y, ox + tw_ix + pad_x, oy + th_ix + pad_y)
                     )
                     if sc >= 0.52:
                         self._ix_pos = (nx, ny)
-                        cx, cy = nx + x_dx, ny + x_dy
+                        cx = nx + int(round(36 * self._ix_scale))
+                        cy = ny + int(round(10 * self._ix_scale))
                         if 0 <= cx < w and 0 <= cy < h:
                             return cx, cy
                 sc, nx, ny = self._match_ix_anchor(frame_bgr)
                 if sc >= 0.60:
                     self._ix_pos = (nx, ny)
-                    cx, cy = nx + x_dx, ny + x_dy
+                    cx = nx + int(round(36 * self._ix_scale))
+                    cy = ny + int(round(10 * self._ix_scale))
                     if 0 <= cx < w and 0 <= cy < h:
                         return cx, cy
                 return None
             if self._locked_via_ix and self._ix_pos is not None:
-                return self._ix_pos[0] + x_dx, self._ix_pos[1] + x_dy
+                return (
+                    self._ix_pos[0] + int(round(36 * self._ix_scale)),
+                    self._ix_pos[1] + int(round(10 * self._ix_scale)),
+                )
             return None
 
     def _try_lock(self, frame_bgr: np.ndarray, ix_only: bool = False) -> Optional[tuple[int, int, int, int]]:
         h, w = frame_bgr.shape[:2]
-        # Primary 2B: Pixel-exact [i][X] panel anchor (works identically at 100%, 25%, 1% HP — ~0.5 ms!)
+        # Primary 2B: Multi-scale [i][X] panel anchor (works across 100%..175% DPI & 100%..1% HP)
         ix_score, ix_x, ix_y = self._match_ix_anchor(frame_bgr)
         if ix_score >= 0.60:
-            bx = max(0, ix_x - 5 - 129)
-            by = max(0, ix_y + 5)
+            s = self._ix_scale
+            bw = int(round(129 * s))
+            bh = max(6, int(round(10 * s)))
+            bx = max(0, ix_x - int(round(5 * s)) - bw)
+            by = max(0, ix_y + int(round(5 * s)))
             self._locked_via_ix = True
             self._locked_via_template = True
             self._ix_pos = (ix_x, ix_y)
-            return bx, by, 129, 10
+            return bx, by, bw, bh
 
         self._locked_via_ix = False
         if ix_only and self._ix_tmpl_gray is not None:
@@ -1362,11 +1411,12 @@ class TargetPanelTracker:
             if not self._locked or self._bar_rect is None or frame_bgr is None or frame_bgr.size == 0:
                 return None
             bx, by, _bw, bh = self._bar_rect
+            s = self._ix_scale if self._locked_via_ix else 1.0
         h, w = frame_bgr.shape[:2]
-        y1 = max(0, by - 7)
-        y2 = min(h, by + bh + 7)
-        x1 = max(0, bx - 255)
-        x2 = max(x1 + 1, bx - 12)
+        y1 = max(0, by - int(round(7 * s)))
+        y2 = min(h, by + bh + int(round(7 * s)))
+        x1 = max(0, bx - int(round(255 * s)))
+        x2 = max(x1 + 1, bx - int(round(12 * s)))
         if (x2 - x1) < 30 or (y2 - y1) < 12:
             return None
         crop = frame_bgr[y1:y2, x1:x2]
@@ -1410,9 +1460,9 @@ class TargetPanelTracker:
             self._zero_red_since_ts = now if red_cols == 0 else 0.0
             self._ever_damaged = False
             self._capture_static_patch(frame_bgr, rect)
-            inner_pct = self._measure_ix_inner_bar_pct(frame_bgr, bx, by) if self._locked_via_ix else None
+            inner_pct = self._measure_ix_inner_bar_pct(frame_bgr, bx, by, scale=self._ix_scale) if self._locked_via_ix else None
             self._last_inner_bar_pct = inner_pct
-            hp_pct = self._pct_reader.read(frame_bgr, bx, by, ref_bar_pct=inner_pct) if self._locked_via_ix else None
+            hp_pct = self._pct_reader.read(frame_bgr, bx, by, ref_bar_pct=inner_pct, scale=self._ix_scale) if self._locked_via_ix else None
             self._initial_hp_pct = hp_pct
             self._min_hp_pct = hp_pct
             if hp_pct is not None:
@@ -1439,27 +1489,34 @@ class TargetPanelTracker:
         bx, by, bw, bh = self._bar_rect
         target_shifted = False
 
-        # 2B + 1A: If anchored via [i][X], verify panel liveness and track real panel shift (>=14px ignores centering jitter)
+        # 2B + 1A: If anchored via [i][X], verify panel liveness and track real panel shift (>=14*s px ignores centering jitter)
         ix_alive = False
         if self._locked_via_ix and self._ix_pos is not None and self._ix_tmpl_gray is not None:
-            th_ix, tw_ix = self._ix_tmpl_gray.shape[:2]
+            s = self._ix_scale
+            th_ix = int(round(self._ix_tmpl_gray.shape[0] * s))
+            tw_ix = int(round(self._ix_tmpl_gray.shape[1] * s))
             ox, oy = self._ix_pos
-            ix_sc, nx, ny = self._match_ix_anchor(frame_bgr, (ox - 42, oy - 6, ox + tw_ix + 42, oy + th_ix + 6))
+            pad_x, pad_y = int(round(42 * s)), int(round(6 * s))
+            ix_sc, nx, ny = self._match_ix_anchor(frame_bgr, (ox - pad_x, oy - pad_y, ox + tw_ix + pad_x, oy + th_ix + pad_y))
             if ix_sc >= 0.56:
                 ix_alive = True
-                if abs(nx - ox) >= 14:
+                s = self._ix_scale
+                shift_thr = max(10, int(round(14 * s)))
+                if abs(nx - ox) >= shift_thr:
                     target_shifted = True
                     self._ix_pos = (nx, ny)
-                    bx = max(0, nx - 5 - 129)
-                    by = max(0, ny + 5)
-                    bw, bh = 129, 10
+                    bw = int(round(129 * s))
+                    bh = max(6, int(round(10 * s)))
+                    bx = max(0, nx - int(round(5 * s)) - bw)
+                    by = max(0, ny + int(round(5 * s)))
                     self._bar_rect = (bx, by, bw, bh)
                 elif abs(nx - ox) >= 2:
-                    # Quietly follow small 2..13px centering shift as digits change ('100.0' -> '99.8') without resetting!
+                    # Quietly follow small centering shift as digits change ('100.0' -> '99.8') without resetting!
                     self._ix_pos = (nx, ny)
-                    bx = max(0, nx - 5 - 129)
-                    by = max(0, ny + 5)
-                    bw, bh = 129, 10
+                    bw = int(round(129 * s))
+                    bh = max(6, int(round(10 * s)))
+                    bx = max(0, nx - int(round(5 * s)) - bw)
+                    by = max(0, ny + int(round(5 * s)))
                     self._bar_rect = (bx, by, bw, bh)
 
         ry1 = max(0, by - 2)
@@ -1475,10 +1532,10 @@ class TargetPanelTracker:
         hp_ratio = min(1.0, red_cols / float(max(1, self._initial_red_cols)))
 
         # Read exact side '%XX.X' BEFORE updating damage tracking so even a 0.2% drop counts immediately!
-        inner_pct = self._measure_ix_inner_bar_pct(frame_bgr, bx, by) if (self._locked_via_ix and ix_alive) else None
+        inner_pct = self._measure_ix_inner_bar_pct(frame_bgr, bx, by, scale=self._ix_scale) if (self._locked_via_ix and ix_alive) else None
         self._last_inner_bar_pct = inner_pct
         hp_pct = (
-            self._pct_reader.read(frame_bgr, bx, by, ref_bar_pct=inner_pct)
+            self._pct_reader.read(frame_bgr, bx, by, ref_bar_pct=inner_pct, scale=self._ix_scale)
             if (self._locked_via_ix and ix_alive)
             else None
         )
@@ -1580,7 +1637,7 @@ class TargetPanelTracker:
             hp_pct = None
             self._last_inner_bar_pct = None
         elif hp_pct is None and self._locked_via_ix:
-            hp_pct = self._pct_reader.read(frame_bgr, bx, by, ref_bar_pct=inner_pct)
+            hp_pct = self._pct_reader.read(frame_bgr, bx, by, ref_bar_pct=inner_pct, scale=self._ix_scale)
         if hp_pct is not None:
             abs_hp = hp_pct / 100.0
         elif inner_pct is not None:
@@ -1625,9 +1682,10 @@ class MotionTracker:
             return False, False
         h, w = frame_bgr.shape[:2]
         y1, y2 = int(h * 0.30), int(h * 0.45)
+        u = max(0.55, min(w / 1920.0, h / 1032.0))
         cx, cy = w // 2, h // 2
-        cy1, cy2 = max(0, cy - 145), min(h, cy + 115)
-        cx1, cx2 = max(0, cx - 135), min(w, cx + 135)
+        cy1, cy2 = max(0, cy - int(round(145 * u))), min(h, cy + int(round(115 * u)))
+        cx1, cx2 = max(0, cx - int(round(135 * u))), min(w, cx + int(round(135 * u)))
 
         left_g = cv2.cvtColor(frame_bgr[y1:y2, int(w * 0.08) : int(w * 0.22)], cv2.COLOR_BGR2GRAY)
         right_g = cv2.cvtColor(frame_bgr[y1:y2, int(w * 0.78) : int(w * 0.92)], cv2.COLOR_BGR2GRAY)

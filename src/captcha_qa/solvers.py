@@ -142,19 +142,19 @@ def classify_test_type(instruction: str) -> str:
                             "bakiye", "deposu", "isinlan", "oyun penceresi",
                             "metin tasi modu")):
         return "test_degil"
-    if ("farkli" in t or "farkl" in t) and ("esya" in t or "olan" in t):
+    if "fark" in t and ("esya" in t or "olan" in t):
         return "farkli"
     if "kaydir" in t or ("parca" in t and "bosluk" in t):
         return "kaydir"
     if ("oku" in t and "yukari" in t) or "yukari cevir" in t:
         return "cevir"
-    if "resimdeki" in t and "rakam" in t:
+    if ("resimdeki" in t and "rakam" in t) or ("rakam" in t and "yaz" in t) or (("resimdeki" in t or "pesimdeki" in t) and "yaz" in t):
         return "rakam_yaz"
-    if any(k in t for k in ("islemin sonucunu", "islem sonucunu", "sonucunu yaz", "islemin sonucu")) or ("islem" in t and "sonuc" in t):
+    if any(k in t for k in ("islemin sonucunu", "islem sonucunu", "sonucunu yaz", "islemin sonucu")) or ("islem" in t and "sonuc" in t) or ("sonuc" in t and ("yaz" in t or "yat" in t or "yal" in t)):
         return "islem"
-    if any(k in t for k in ("kucukten", "buyuge", "rakam", "sayi")):
+    if any(k in t for k in ("kucukten", "buyuge", "buyukten", "kucuge", "rakam", "sayi")):
         return "sayi"
-    if any(k in t for k in ("kac tane", "kac adet", "kactane", "tane")):
+    if any(k in t for k in ("kac tane", "kac adet", "kactane", "tane")) or ("esyadan" in t and ("kac" in t or "tine" in t or "var" in t)):
         return "sayma"
     if any(k in t for k in ("ucgen", "kare", "daire", "cember", "yuvarlak", "yildiz",
                             "besgen", "altigen", "dikdortgen")):
@@ -1777,36 +1777,44 @@ def _rotate_buttons(pil_img):
     h, w = img.shape[:2]
     y0 = int(h * 0.84)
     band = img[y0:, :]
-    bright = (band.min(axis=2) > 140).astype(np.uint8)
-    n, labels, stats, _ = cv2.connectedComponentsWithStats(bright, 8)
-    comps = []
-    for i in range(1, n):
-        x, y, cw, ch, area = [int(v) for v in stats[i]]
-        if area < 20 or cw > 90 or ch > 40:
-            continue
-        if ch < 6 or cw < 3:  # ince çerçeve çizgileri
-            continue
-        comps.append((x, y, cw, ch, i))
-    if len(comps) < 3:
-        return None
-    comps.sort(key=lambda c: c[0])
-    groups = []
-    for c in comps:
-        cx = c[0] + c[2] / 2.0
-        if groups and cx - groups[-1]["x1"] <= 22:
-            g = groups[-1]
-            g["x1"] = max(g["x1"], c[0] + c[2])
-            g["ids"].append(c[4])
-        else:
-            groups.append({"x0": c[0], "x1": c[0] + c[2], "ids": [c[4]]})
-    if len(groups) < 3:
-        return None
-    if len(groups) > 3:
-        # "Tamam" harfleri ayrı kümelenmiş olabilir: son kümeleri birleştir
+
+    def _find_groups(min_rgb_thr: int, min_area: int):
+        bright = (band.min(axis=2) > min_rgb_thr).astype(np.uint8)
+        n, labels, stats, _ = cv2.connectedComponentsWithStats(bright, 8)
+        comps = []
+        for i in range(1, n):
+            x, y, cw, ch, area = [int(v) for v in stats[i]]
+            if area < min_area or cw > 90 or ch > 40:
+                continue
+            if ch < 5 or cw < 3:  # ince çerçeve çizgileri
+                continue
+            comps.append((x, y, cw, ch, i))
+        if len(comps) < 3:
+            return None, None
+        comps.sort(key=lambda c: c[0])
+        groups = []
+        for c in comps:
+            cx = c[0] + c[2] / 2.0
+            if groups and cx - groups[-1]["x1"] <= 22:
+                g = groups[-1]
+                g["x1"] = max(g["x1"], c[0] + c[2])
+                g["ids"].append(c[4])
+            else:
+                groups.append({"x0": c[0], "x1": c[0] + c[2], "ids": [c[4]]})
+        if len(groups) < 3:
+            return None, None
         while len(groups) > 3:
             last = groups.pop()
             groups[-1]["x1"] = max(groups[-1]["x1"], last["x1"])
             groups[-1]["ids"].extend(last["ids"])
+        return groups, labels
+
+    groups, labels = _find_groups(140, 20)
+    if groups is None:
+        # Farklı DPI / ölçekleme yumuşatması için esnek parlaklık eşiği yedeği
+        groups, labels = _find_groups(110, 12)
+    if groups is None:
+        return None
 
     def center(g):
         sel = np.isin(labels, g["ids"])

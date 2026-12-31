@@ -35,102 +35,269 @@ class MathSolveResult(SolveResult):
 # --------------------------------------------------------------------------
 
 def find_modal_box(frame_bgr):
-    """Çerçevede ortadaki koyu doğrulama modalının (x0, y0, x1, y1) kutusunu bulur.
+    """Çerçevede koyu doğrulama modalının (x0, y0, x1, y1) kutusunu bulur.
 
-    Modalın parlak çerçeve çizgilerini Sobel kenarlarıyla tarar: en dıştaki
-    sürekli dikey kenar sütunları sol/sağ, sürekli yatay kenar satırları
-    üst/alt sınırı verir. Bulamazsa None döner.
+    Hem Sohan (parlak kar) hem Kızıl Orman (çok koyu arka plan) haritalarında,
+    hem de farklı monitör/çözünürlük/DPI ölçeklerinde (768p..4K, %100..%175 DPI)
+    tüm bot kontrol boyutlarını (kısa 230px..uzun 408px+) konum toleransıyla bulur:
+      1. Yatay ve dikey geniş ROI üzerinde Sobel kenarları (C++ cv2.erode ile hızlı),
+      2. Dikey çerçeve kümelerini ölçekten bağımsız geçerli genişlikte eşleştirme,
+      3. Birincil: üst/alt yatay çerçeve çizgileri + en-boy oranı + koyu iç gövde
+         (koyu Kızıl Orman arka planında bile bozulmaz),
+      4. Yedek: koyu iç gövde bloğu + yatay çerçeve oturtma.
+    Bulamazsa None döner.
     """
     import cv2
     import numpy as np
 
+    if frame_bgr is None or getattr(frame_bgr, "size", 0) == 0 or frame_bgr.ndim != 3:
+        return None
     h, w = frame_bgr.shape[:2]
     if w < 640 or h < 400:
         return None
     u = max(0.5, min(w / 1920.0, h / 1032.0))
-    cx, cy = w // 2, h // 2
+    cx = w // 2
 
-    gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
-    gx = np.abs(cv2.Sobel(gray, cv2.CV_16S, 1, 0, ksize=3))
-    gy = np.abs(cv2.Sobel(gray, cv2.CV_16S, 0, 1, ksize=3))
-
-    # Dikey çerçeve çizgileri: "kesintisiz en uzun koşu" yöntemi.
-    # Eski sütun-toplamı yöntemi ağaç yaprakları gibi yoğun dokulu
-    # arka planlarda modalin üst sınırını çok yukarı taşırıyordu.
-    y_a, y_b = max(0, int(cy - 380 * u)), min(h, int(cy + 160 * u))
-    x_a, x_b = max(0, int(cx - 240 * u)), min(w, int(cx + 240 * u))
-    if y_b - y_a < 60 or x_b - x_a < 200:
+    # Geniş arama penceresi: CSS-sabit (%100..%175 DPI) + pencere ölçekli + kaymış tüm modallar
+    y_a, y_b = max(0, int(h * 0.03)), min(h, int(h * 0.92))
+    half_x = max(420, int(440 * u))
+    x_a, x_b = max(0, cx - half_x), min(w, cx + half_x)
+    if y_b - y_a < 130 or x_b - x_a < 180:
         return None
 
-    def _longest_run(mask):
-        """Satır bazlı 0/1 matrisinin her sütunundaki en uzun kesintisiz 1 koşusu."""
-        acc = np.zeros(mask.shape[1], dtype=np.int32)
-        best = np.zeros(mask.shape[1], dtype=np.int32)
-        for i in range(mask.shape[0]):
-            acc = (acc + mask[i]) * mask[i]
-            np.maximum(best, acc, out=best)
-        return best
+    # ROI'yi önce kırp (hızlı Sobel)
+    sub_gray = cv2.cvtColor(frame_bgr[y_a:y_b, x_a:x_b], cv2.COLOR_BGR2GRAY)
+    gx = np.abs(cv2.Sobel(sub_gray, cv2.CV_16S, 1, 0, ksize=3))
+    gy = np.abs(cv2.Sobel(sub_gray, cv2.CV_16S, 0, 1, ksize=3))
 
-    vmask = (gx[y_a:y_b, x_a:x_b] > 45).astype(np.int32)
-    v_run = _longest_run(vmask)
-    v_thr = max(1, int(110 * u))
-    v_cols = [x_a + i for i, v in enumerate(v_run) if v >= v_thr]
-    if len(v_cols) < 2:
-        return None
-    left_cols = [x for x in v_cols if x < cx]
-    right_cols = [x for x in v_cols if x >= cx]
-    if not left_cols or not right_cols:
-        return None
-    x0 = min(left_cols)
-    x1 = max(right_cols) + 1
-    bw = x1 - x0
-    if not (200 * u <= bw <= 420 * u):
-        return None
+    def _longest_run_cols(mask_u8, min_len: int):
+        """OpenCV C++ 1D erode ile en uzun kesintisiz dikey 1 koşusu >= min_len olan sütunları bulur."""
+        if min_len <= 1:
+            return [int(c) for c in np.flatnonzero(mask_u8.any(axis=0))]
+        if mask_u8.shape[0] < min_len:
+            return []
+        eroded = cv2.erode(
+            mask_u8,
+            np.ones((min_len, 1), dtype=np.uint8),
+            borderType=cv2.BORDER_CONSTANT,
+            borderValue=0,
+        )
+        return [int(c) for c in np.flatnonzero(eroded.any(axis=0))]
 
-    # Dikey sınır: modalin içi koyudur. Koyu satırların en uzun kesintisiz
-    # bloğu modalin gövdesini verir; ağaç/doku gibi koyu olmayan bölgeler
-    # kendiliğinden elenir.
-    dark = (gray[:, x0 + 4:x1 - 4] < 60).mean(axis=1)
-    dark_ok = dark > 0.45
-    blocks = []
-    cur = None
-    for y in range(y_a, y_b):
-        if dark_ok[y]:
-            if cur is None:
-                cur = [y, y]
-            elif y - cur[1] <= 12:
-                cur[1] = y
+    def _longest_run_rows(mask_u8, min_len: int):
+        """OpenCV C++ 1D erode + kesin uzunluk hesabıyla satır koşularını bulur."""
+        if mask_u8.shape[1] < min_len or min_len < 1:
+            return 0, []
+        eroded = cv2.erode(
+            mask_u8,
+            np.ones((1, min_len), dtype=np.uint8),
+            borderType=cv2.BORDER_CONSTANT,
+            borderValue=0,
+        )
+        hits = [int(r) for r in np.flatnonzero(eroded.any(axis=1))]
+        if not hits:
+            return 0, []
+        max_len = min_len
+        for r in hits:
+            arr = mask_u8[r, :]
+            zeros = np.flatnonzero(arr == 0)
+            n = arr.size
+            if zeros.size == 0:
+                rl = n
             else:
-                blocks.append(cur)
-                cur = [y, y]
-    if cur is not None:
-        blocks.append(cur)
-    blocks = [b for b in blocks if (b[1] - b[0] + 1) >= 120 * u
-              and (b[1] - b[0] + 1) <= 560 * u]
-    if not blocks:
-        return None
-    blocks.sort(key=lambda b: (float(dark[b[0]:b[1] + 1].mean()) * (b[1] - b[0] + 1)),
-                reverse=True)
-    y0, y1 = blocks[0][0], blocks[0][1] + 1
+                rl = max(int(zeros[0]), int(n - 1 - zeros[-1]))
+                if zeros.size > 1:
+                    d = int((zeros[1:] - zeros[:-1]).max()) - 1
+                    if d > rl:
+                        rl = d
+            if rl > max_len:
+                max_len = rl
+        return max_len, hits
 
-    # Çerçeve çizgileri varsa sınırı en yakın yatay kenar satırına oturt
-    hwm = (gy[max(y_a, y0 - 8):min(y_b, y1 + 8), x0:x1] > 45).astype(np.int32)
-    try:
-        h_run = _longest_run(hwm.T)
-        h_thr = int(0.80 * bw)
-        off = max(y_a, y0 - 8)
-        hr = [off + i for i, v in enumerate(h_run) if v >= h_thr]
-        top_c = [y for y in hr if abs(y - y0) <= 8]
-        bot_c = [y for y in hr if abs(y - y1) <= 8]
-        if top_c:
-            y0 = min(top_c)
-        if bot_c:
-            y1 = max(bot_c) + 1
-    except Exception:
-        pass
-    bh = y1 - y0
-    if not (150 * u <= bh <= 560 * u):
+    def _cluster_indices(indices, max_gap: int):
+        clusters = []
+        for idx in indices:
+            if clusters and idx - clusters[-1][-1] <= max_gap:
+                clusters[-1].append(idx)
+            else:
+                clusters.append([idx])
+        return clusters
+
+    # Ölçek + DPI bağımsız sınırlar (720p..4K, %100..%175 DPI CSS-sabit modalları kapsar)
+    v_thr = max(92, min(115, int(105 * u)))
+    min_bw = max(175, min(220, int(200 * u)))
+    max_bw = min(int(w * 0.72), max(560, int(480 * u)))
+    min_bh = max(120, min(150, int(145 * u)))
+    max_bh = min(int(h * 0.84), max(740, int(580 * u)))
+    cluster_gap = max(5, int(7 * u))
+    gap_bridge = max(10, int(14 * u))
+    roi_h = y_b - y_a
+
+    def _search_with_thresh(gx_thr: int, gy_thr: int):
+        vmask = (gx > gx_thr).astype(np.uint8)
+        v_cols = _longest_run_cols(vmask, v_thr)
+        if len(v_cols) < 2:
+            return None
+        clusters = _cluster_indices(v_cols, cluster_gap)
+        if len(clusters) < 2:
+            return None
+        # Çok sayıda dikey kenar içeren arayüz ekranlarında hızı korumak için en güçlü 10 kümeyi al
+        if len(clusters) > 10:
+            clusters.sort(key=lambda cl: int(vmask[:, cl[0] : cl[-1] + 1].sum()), reverse=True)
+            clusters = sorted(clusters[:10], key=lambda cl: cl[0])
+
+        best_cand = None  # (score, x0, y0, x1, y1)
+        for ci in range(len(clusters)):
+            lx = clusters[ci][0]
+            lx_end = min(vmask.shape[1], clusters[ci][-1] + 2)
+            for cj in range(ci + 1, len(clusters)):
+                rx = clusters[cj][-1] + 1
+                rx_start = max(0, clusters[cj][0] - 1)
+                bw = rx - lx
+                if bw < min_bw or bw > max_bw or bw < 16:
+                    continue
+
+                # --- Birincil: Yatay çerçeve çizgilerinden doğrudan üst/alt tespit (Kızıl Orman koyu zemin bağışık!) ---
+                hmask = (gy[:, lx:rx] > gy_thr).astype(np.uint8)
+                min_h_line = max(20, int(0.66 * bw))
+                _, h_rows = _longest_run_rows(hmask, min_h_line)
+
+                pair_found = False
+                if len(h_rows) >= 2:
+                    h_clusters = _cluster_indices(h_rows, max(6, int(8 * u)))
+                    if len(h_clusters) > 14:
+                        h_clusters = h_clusters[:7] + h_clusters[-7:]
+                    if len(h_clusters) >= 2:
+                        # Her yatay kümenin kapsama oranını bir kez hesapla (iç içe döngüde tekrar yok)
+                        h_covs = [
+                            float(hmask[hc[0] : hc[-1] + 1, :].any(axis=0).mean())
+                            for hc in h_clusters
+                        ]
+                        lv_rows = vmask[:, lx:lx_end].any(axis=1)
+                        rv_rows = vmask[:, rx_start:rx].any(axis=1)
+                        row_means = sub_gray[:, lx + 4 : rx - 4].mean(axis=1)
+                        for hi in range(len(h_clusters)):
+                            ry0 = h_clusters[hi][0]
+                            top_peak = float(row_means[max(0, ry0 - 1) : min(roi_h, ry0 + 5)].max())
+                            if top_peak < 48.0:
+                                continue
+                            for hj in range(len(h_clusters) - 1, hi, -1):
+                                ry1 = h_clusters[hj][-1] + 1
+                                bh = ry1 - ry0
+                                if bh < min_bh or bh > max_bh:
+                                    continue
+                                ar = bh / float(bw)
+                                if ar < 0.55 or ar > 1.44:
+                                    continue
+                                bot_peak = float(row_means[max(0, ry1 - 5) : min(roi_h, ry1 + 2)].max())
+                                if bot_peak < 48.0:
+                                    continue
+                                # Dikey kenarlar gerçekten [ry0..ry1] boyunca uzanmalı
+                                lv_cov = float(lv_rows[ry0:ry1].mean())
+                                rv_cov = float(rv_rows[ry0:ry1].mean())
+                                if min(lv_cov, rv_cov) < 0.62:
+                                    continue
+                                # İç bölge koyu olmalı (modal gövdesi)
+                                pad_i = max(4, int(bw * 0.02))
+                                inner = sub_gray[ry0 + pad_i : ry1 - pad_i, lx + pad_i : rx - pad_i]
+                                if inner.size == 0:
+                                    continue
+                                dark_mean = float((inner < 72).mean())
+                                if dark_mean < 0.42:
+                                    continue
+
+                                top_cov = h_covs[hi]
+                                bot_cov = h_covs[hj]
+                                abs_x0 = x_a + lx
+                                abs_x1 = x_a + rx
+                                abs_y0 = y_a + ry0
+                                abs_y1 = y_a + ry1
+                                cx_dist = abs(((abs_x0 + abs_x1) * 0.5) - cx) / max(1.0, 260.0 * u)
+                                outer_bonus = 0.65 * min(1.35, ar)
+                                score = (
+                                    (top_cov + bot_cov) * 1.5
+                                    + (lv_cov + rv_cov) * 1.1
+                                    + dark_mean * 1.1
+                                    + outer_bonus
+                                    - 0.30 * cx_dist
+                                )
+                                pair_found = True
+                                if best_cand is None or score > best_cand[0]:
+                                    best_cand = (score, abs_x0, abs_y0, abs_x1, abs_y1)
+
+                if pair_found:
+                    continue
+
+                # --- Yedek: Koyu iç gövde bloğu + yatay kenar oturtma (bir yatay kenar kısmen kesilmişse) ---
+                dark = (sub_gray[:, lx + 4 : rx - 4] < 65).mean(axis=1)
+                dark_ok = dark > 0.42
+                blocks = []
+                cur = None
+                for ry in range(roi_h):
+                    if dark_ok[ry]:
+                        if cur is None:
+                            cur = [ry, ry]
+                        elif ry - cur[1] <= gap_bridge:
+                            cur[1] = ry
+                        else:
+                            blocks.append(cur)
+                            cur = [ry, ry]
+                if cur is not None:
+                    blocks.append(cur)
+                blocks = [b for b in blocks if min_bh - 20 <= (b[1] - b[0] + 1) <= max_bh]
+                if not blocks:
+                    continue
+                blocks.sort(
+                    key=lambda b: float(dark[b[0] : b[1] + 1].mean()) * (b[1] - b[0] + 1),
+                    reverse=True,
+                )
+                ry0, ry1 = blocks[0][0], blocks[0][1] + 1
+
+                pad = max(8, int(10 * u))
+                top_lo, top_hi = max(0, ry0 - pad), min(roi_h, ry0 + pad + 1)
+                bot_lo, bot_hi = max(0, ry1 - pad), min(roi_h, ry1 + pad + 1)
+                min_h_soft = max(1, int(0.45 * bw))
+                min_h_strong = max(1, int(0.72 * bw))
+
+                top_max, _ = _longest_run_rows(hmask[top_lo:top_hi, :], min_h_soft) if top_hi > top_lo else (0, [])
+                bot_max, _ = _longest_run_rows(hmask[bot_lo:bot_hi, :], min_h_soft) if bot_hi > bot_lo else (0, [])
+                top_cov = top_max / float(max(1, bw))
+                bot_cov = bot_max / float(max(1, bw))
+                if max(top_cov, bot_cov) < 0.72 or min(top_cov, bot_cov) < 0.45:
+                    continue
+                if top_cov >= 0.72:
+                    _, top_hits = _longest_run_rows(hmask[top_lo:top_hi, :], min_h_strong)
+                    if top_hits:
+                        ry0 = top_lo + min(top_hits)
+                if bot_cov >= 0.72:
+                    _, bot_hits = _longest_run_rows(hmask[bot_lo:bot_hi, :], min_h_strong)
+                    if bot_hits:
+                        ry1 = bot_lo + max(bot_hits) + 1
+
+                bh = ry1 - ry0
+                if bh < min_bh or bh > max_bh:
+                    continue
+                ar = bh / float(bw)
+                if ar < 0.55 or ar > 1.44:
+                    continue
+                abs_x0 = x_a + lx
+                abs_x1 = x_a + rx
+                abs_y0 = y_a + ry0
+                abs_y1 = y_a + ry1
+                dark_mean = float(dark[ry0:ry1].mean())
+                cx_dist = abs(((abs_x0 + abs_x1) * 0.5) - cx) / max(1.0, 260.0 * u)
+                score = (top_cov + bot_cov) * 1.4 + dark_mean * 1.2 - 0.30 * cx_dist
+                if best_cand is None or score > best_cand[0]:
+                    best_cand = (score, abs_x0, abs_y0, abs_x1, abs_y1)
+        return best_cand
+
+    found = _search_with_thresh(42, 38)
+    if found is None:
+        # Koyu arka planlar (örn. Kızıl Orman) için yumuşak kenar eşiği yedeği
+        found = _search_with_thresh(26, 26)
+    if found is None:
         return None
+    _, x0, y0, x1, y1 = found
     return (int(x0), int(y0), int(x1), int(y1))
 
 

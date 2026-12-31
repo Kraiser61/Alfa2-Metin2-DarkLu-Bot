@@ -132,10 +132,10 @@ class MinimapCoordReader:
         if w < 400 or h < 300:
             return None, None
 
-        x1 = max(0, w - max(185, int(215 * (w / 1920.0))))
-        x2 = max(x1 + 1, w - 6)
-        y1 = max(60, int(h * 0.08))
-        y2 = min(h, max(275, int(h * 0.30)))
+        x1 = max(0, w - max(220, int(260 * (w / 1920.0))))
+        x2 = max(x1 + 1, w - 4)
+        y1 = max(55, int(h * 0.07))
+        y2 = min(h, max(340, int(h * 0.35)))
         if (x2 - x1) < 40 or (y2 - y1) < 20:
             return None, None
 
@@ -155,19 +155,23 @@ class MinimapCoordReader:
             if area >= 2:
                 comps.append((int(cx), int(cy), int(cw), int(ch), idx))
 
-        commas = [c for c in comps if 1 <= c[2] <= 3 and 2 <= c[3] <= 5]
+        commas = [c for c in comps if 1 <= c[2] <= 5 and 2 <= c[3] <= 8]
         commas.sort(key=lambda c: c[1], reverse=True)
 
-        min_dh = max(5, int(round(7 * (h / 1032.0))))
-        max_dh = max(10, int(round(11 * (h / 1032.0))))
-        for cx, cy, _cw, _ch, _idx in commas:
+        # DPI/çözünürlük bağımsız rakam boyutları (%100..%175 DPI, 720p..4K)
+        min_dh = 5
+        max_dh = max(16, int(round(13 * max(1.0, h / 1032.0))))
+        for cx, cy, _cw, c_ch, _idx in commas:
+            tol_y = max(2, c_ch)
             line_digits = [
                 c
                 for c in comps
-                if min_dh <= c[3] <= max_dh and 3 <= c[2] <= 7 and abs((c[1] + c[3]) - (cy + 2)) <= 2
+                if min_dh <= c[3] <= max_dh and 2 <= c[2] <= 12 and abs((c[1] + c[3]) - (cy + c_ch // 2 + 1)) <= tol_y
             ]
-            left_d = sorted([c for c in line_digits if (cx - 34) <= c[0] < cx], key=lambda c: c[0])
-            right_d = sorted([c for c in line_digits if cx < c[0] <= (cx + 38)], key=lambda c: c[0])
+            span_l = max(36, int(round(max((c[3] for c in line_digits), default=9) * 4.5)))
+            span_r = max(40, int(round(max((c[3] for c in line_digits), default=9) * 5.0)))
+            left_d = sorted([c for c in line_digits if (cx - span_l) <= c[0] < cx], key=lambda c: c[0])
+            right_d = sorted([c for c in line_digits if cx < c[0] <= (cx + span_r)], key=lambda c: c[0])
             if not (1 <= len(left_d) <= 4 and 1 <= len(right_d) <= 4):
                 continue
 

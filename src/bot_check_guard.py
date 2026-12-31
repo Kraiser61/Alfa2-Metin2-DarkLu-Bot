@@ -594,100 +594,79 @@ class BotCheckGuard:
         secondary_hits = [w for w in ("tikla", "resim", "rakam", "sekil", "sayiyi", "yaziniz") if w in words]
         if len(secondary_hits) >= 2:
             return f"OCR doğrulama ifadesi: {', '.join(secondary_hits)}"
+        # Dalgalı arka plan üstünde WinRT OCR'ın tipik 1-2 harf bozmaları için bağlamlı eşleşme
+        if ("sonucunu" in norm or "onucunu" in norm) and any(w in norm for w in ("yaz", "yat", "yal", "islem", "isl")):
+            return "OCR doğrulama ifadesi: 'sonucunu'"
+        if "esyadan" in norm and any(w in norm for w in ("kac", "tane", "tine", "adet", "var")):
+            return "OCR doğrulama ifadesi: 'esyadan kac'"
+        if any(w in norm for w in ("resimdeki", "resim deki", "pesimdeki")) and any(w in norm for w in ("yaz", "rakam", "yat", "yal")):
+            return "OCR doğrulama ifadesi: 'resimdeki yaz'"
+        if ("ucukt" in norm or "buyug" in norm) and any(w in norm for w in ("buy", "kuc", "rakam", "yanlis", "tikla")):
+            return "OCR doğrulama ifadesi: 'kucukten/buyuge'"
         return None
 
     def _check_alfa2_modal_box(self, frame_bgr: np.ndarray) -> Optional[str]:
-        """Fast (<1 ms) visual detector for Alfa2's centered dark verification modal box."""
-        if frame_bgr is None or frame_bgr.size == 0:
+        """Fast visual detector for ALL Alfa2 verification modal sizes, maps (Sohan & Kizil Orman), & monitor DPIs.
+
+        Kısa/orta (230..275px) ve uzun tuş takımlı (405..410px) tüm modalları
+        hem %100..%175 Windows DPI hem 720p..4K çözünürlüklerde en-boy oranı
+        (0.55..1.42) ile ölçekten bağımsız algılar; kapatılabilir [X] pencereleri
+        ve standart büyük panelleri (örn. OYUN PENCERESİ 364x534) eler.
+        """
+        if frame_bgr is None or frame_bgr.size == 0 or frame_bgr.ndim != 3:
             return None
         h, w = frame_bgr.shape[:2]
         if w < 640 or h < 400:
             return None
         u = max(0.5, min(w / 1920.0, h / 1032.0))
-        cx, cy = w // 2, h // 2
 
-        vy1, vy2 = max(0, int(cy - 180 * u)), min(h, int(cy + 140 * u))
-        hx1, hx2 = max(0, int(cx - 140 * u)), min(w, int(cx + 140 * u))
-        lx1, lx2 = max(0, int(cx - 210 * u)), max(1, int(cx - 110 * u))
-        rx1, rx2 = min(w - 1, int(cx + 110 * u)), min(w, int(cx + 210 * u))
-        ty1, ty2 = max(0, int(cy - 260 * u)), max(1, int(cy - 140 * u))
-        by1, by2 = min(h - 1, int(cy + 90 * u)), min(h, int(cy + 200 * u))
-        vh = vy2 - vy1
-        hw = hx2 - hx1
-        if vh < 80 or hw < 80 or lx2 <= lx1 or rx2 <= rx1 or ty2 <= ty1 or by2 <= by1:
+        box_xyxy = None
+        if _qa_imports_ok:
+            try:
+                box_xyxy = find_modal_box(frame_bgr)
+            except Exception:
+                box_xyxy = None
+        if box_xyxy is None:
             return None
 
-        # Only convert the compact central bounding box to gray/HSV (<0.5 ms)
-        ry1, ry2 = max(0, ty1 - 2), min(h, by2 + 2)
-        cx1, cx2 = max(0, lx1 - 2), min(w, rx2 + 2)
-        sub_bgr = frame_bgr[ry1:ry2, cx1:cx2]
-        sub_gray = cv2.cvtColor(sub_bgr, cv2.COLOR_BGR2GRAY)
-        gx = np.abs(cv2.Sobel(sub_gray, cv2.CV_16S, 1, 0, ksize=3))
-        gy = np.abs(cv2.Sobel(sub_gray, cv2.CV_16S, 0, 1, ksize=3))
-
-        l_edge = (gx[vy1 - ry1 : vy2 - ry1, lx1 - cx1 : lx2 - cx1] > 60).sum(axis=0)
-        r_edge = (gx[vy1 - ry1 : vy2 - ry1, rx1 - cx1 : rx2 - cx1] > 60).sum(axis=0)
-        t_edge = (gy[ty1 - ry1 : ty2 - ry1, hx1 - cx1 : hx2 - cx1] > 60).sum(axis=1)
-        b_edge = (gy[by1 - ry1 : by2 - ry1, hx1 - cx1 : hx2 - cx1] > 60).sum(axis=1)
-
-        l_max = int(l_edge.max())
-        r_max = int(r_edge.max())
-        t_max = int(t_edge.max())
-        b_max = int(b_edge.max())
-
-        strong_match = (
-            l_max >= int(0.50 * vh)
-            and r_max >= int(0.50 * vh)
-            and t_max >= int(0.85 * hw)
-            and b_max >= int(0.30 * hw)
-        )
-        # Dark-background (e.g. Kızıl Orman) fallback: top border stays sharp while bottom/side borders drop contrast
-        if not strong_match:
-            l_edge_soft = (gx[vy1 - ry1 : vy2 - ry1, lx1 - cx1 : lx2 - cx1] > 38).sum(axis=0)
-            r_edge_soft = (gx[vy1 - ry1 : vy2 - ry1, rx1 - cx1 : rx2 - cx1] > 38).sum(axis=0)
-            t_edge_soft = (gy[ty1 - ry1 : ty2 - ry1, hx1 - cx1 : hx2 - cx1] > 38).sum(axis=1)
-            b_edge_soft = (gy[by1 - ry1 : by2 - ry1, hx1 - cx1 : hx2 - cx1] > 38).sum(axis=1)
-            soft_match = (
-                int(l_edge_soft.max()) >= int(0.45 * vh)
-                and int(r_edge_soft.max()) >= int(0.45 * vh)
-                and int(t_edge_soft.max()) >= int(0.85 * hw)
-                and int(b_edge_soft.max()) >= int(0.22 * hw)
-            )
-            if not soft_match:
-                return None
-            l_edge, r_edge, t_edge, b_edge = l_edge_soft, r_edge_soft, t_edge_soft, b_edge_soft
-
-        bx_l = lx1 + int(np.argmax(l_edge))
-        bx_r = rx1 + int(np.argmax(r_edge))
-        box_w = bx_r - bx_l
-        if not (240.0 * u <= box_w <= 370.0 * u):
+        x0, y0, x1, y1 = box_xyxy
+        box_w = x1 - x0
+        box_h = y1 - y0
+        min_bw = max(185, min(230, int(220 * u)))
+        max_bw = min(int(w * 0.70), max(540, int(460 * u)))
+        min_bh = max(130, min(155, int(150 * u)))
+        max_bh = min(int(h * 0.82), max(720, int(560 * u)))
+        if not (min_bw <= box_w <= max_bw and min_bh <= box_h <= max_bh):
+            return None
+        ar = box_h / float(max(1, box_w))
+        if not (0.55 <= ar <= 1.42):
             return None
 
-        # Reject standard closable in-game UI dialogs (e.g. 'Çevrimdışı Mağaza' / pazar deposu) that carry a bright top-right [X] button.
-        # Measured across 25 real Alfa2 frames: all 4 Çevrimdışı Mağaza have xb_mean=86..94, xb_hi=0.23..0.28;
-        # all 21 real bot-check modals have NO [X] button (xb_hi=0.00).
-        by_t = ty1 + int(np.argmax(t_edge))
-        xy1, xy2 = max(0, by_t + int(4 * u)) - ry1, min(h, by_t + int(24 * u)) - ry1
-        xx1, xx2 = max(0, bx_r - int(24 * u)) - cx1, min(w, bx_r - int(4 * u)) - cx1
+        # Kapatılabilir standart oyun içi pencereleri (sağ üstte parlak [X] ikonu) modalın kendi ölçeğiyle ele
+        s_modal = max(0.65, min(2.0, box_w / 316.0))
+        xy1, xy2 = max(0, y0 + int(4 * s_modal)), min(h, y0 + int(24 * s_modal))
+        xx1, xx2 = max(0, x1 - int(24 * s_modal)), min(w, x1 - int(4 * s_modal))
         if xy2 > xy1 and xx2 > xx1:
-            x_btn_bgr = sub_bgr[xy1:xy2, xx1:xx2]
-            x_btn_gray = sub_gray[xy1:xy2, xx1:xx2]
+            x_btn_bgr = frame_bgr[xy1:xy2, xx1:xx2]
+            x_btn_gray = cv2.cvtColor(x_btn_bgr, cv2.COLOR_BGR2GRAY)
             xb_mean = float(np.mean(x_btn_bgr))
             xb_hi = float(np.mean(x_btn_gray > 130))
             if xb_mean >= 55.0 and xb_hi >= 0.12:
                 return None
 
-        px1, px2 = max(0, int(cx - 135 * u)) - cx1, min(w, int(cx + 135 * u)) - cx1
-        py1, py2 = max(0, int(cy - 80 * u)) - ry1, min(h, int(cy + 115 * u)) - ry1
-        if px2 <= px1 or py2 <= py1:
+        # Tespit edilen kutunun gerçek iç alanında koyu/düşük-doygunluk doğrulaması
+        pad_x = max(8, int(box_w * 0.08))
+        pad_y = max(8, int(box_h * 0.08))
+        ix1, ix2 = max(0, x0 + pad_x), min(w, x1 - pad_x)
+        iy1, iy2 = max(0, y0 + pad_y), min(h, y1 - pad_y)
+        if ix2 <= ix1 or iy2 <= iy1:
             return None
-        hsv = cv2.cvtColor(sub_bgr[py1:py2, px1:px2], cv2.COLOR_BGR2HSV)
-        dark_lowsat = float(np.mean((hsv[:, :, 2] < 55) & (hsv[:, :, 1] < 90)))
-        min_dark = 0.06 if strong_match else 0.12
-        if dark_lowsat < min_dark:
+        hsv = cv2.cvtColor(frame_bgr[iy1:iy2, ix1:ix2], cv2.COLOR_BGR2HSV)
+        dark_lowsat = float(np.mean((hsv[:, :, 2] < 60) & (hsv[:, :, 1] < 95)))
+        if dark_lowsat < 0.08:
             return None
 
-        return f"Görsel doğrulama penceresi algılandı (w={box_w}, koyu={dark_lowsat:.2f})"
+        return f"Görsel doğrulama penceresi algılandı ({box_w}x{box_h}, koyu={dark_lowsat:.2f})"
 
     def _check_templates(self, frame_bgr: np.ndarray) -> Optional[str]:
         with self._lock:
@@ -757,23 +736,56 @@ class BotCheckGuard:
     def _run_ocr_on_frame(self, frame_bgr: np.ndarray, skip_chat: bool = False) -> Optional[str]:
         h, w = frame_bgr.shape[:2]
 
-        # 1. Crisp 2x upscaled centered modal title-strip OCR (catches 'Oku yukarı çevir', 'Parçayı boşluğa kaydır', 'Farklı olan eşyaya tıkla' even over dark Kızıl Orman backgrounds!)
+        # 1. Başlık bandı OCR: önce tespit edilen modal kutusunun tam üst şeridini (hem uzun 408px hem kısa 232px modallar),
+        # kutu bulunamazsa uzun + kısa modal başlık yüksekliklerinin tamamını kapsayan merkezi bantları 2x-2.5x büyüterek oku.
         title_text = ""
         if w >= 640 and h >= 400:
             u = max(0.5, min(w / 1920.0, h / 1032.0))
             cx, cy = w // 2, h // 2
-            ty1 = max(0, int(cy - 275 * u))
-            ty2 = min(h, int(cy - 195 * u))
-            tx1 = max(0, int(cx - 165 * u))
-            tx2 = min(w, int(cx + 165 * u))
-            if (tx2 - tx1) >= 60 and (ty2 - ty1) >= 20:
-                t_crop = frame_bgr[ty1:ty2, tx1:tx2]
-                t_up = cv2.resize(t_crop, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
-                title_text = self._ocr.read_image_bgr(t_up)
-                t_match = self._match_text(title_text)
-                if t_match:
-                    self.last_ocr_text = title_text
-                    return t_match
+            title_strips: list[tuple[int, int, int, int, float]] = []
+            try:
+                dlg_box = self._qa_find_dialog_box(frame_bgr)
+            except Exception:
+                dlg_box = None
+            if dlg_box is not None:
+                bx, by, bw, bh = dlg_box
+                th = max(26, min(58, int(bh * 0.16)))
+                title_strips.append((
+                    max(0, bx + int(bw * 0.04)),
+                    max(0, by + 2),
+                    min(w, bx + int(bw * 0.96)),
+                    min(h, by + th),
+                    2.5,
+                ))
+            else:
+                # Uzun modallar (islem/rakam_yaz/sayma: y0~185..235) + kısa/orta modallar (farkli/cevir/sayi: y0~253..310)
+                title_strips.append((
+                    max(0, int(cx - 190 * u)),
+                    max(0, int(cy - 345 * u)),
+                    min(w, int(cx + 190 * u)),
+                    min(h, int(cy - 240 * u)),
+                    2.0,
+                ))
+                title_strips.append((
+                    max(0, int(cx - 190 * u)),
+                    max(0, int(cy - 265 * u)),
+                    min(w, int(cx + 190 * u)),
+                    min(h, int(cy - 165 * u)),
+                    2.0,
+                ))
+            parts: list[str] = []
+            for tx1, ty1, tx2, ty2, scale in title_strips:
+                if (tx2 - tx1) >= 60 and (ty2 - ty1) >= 18:
+                    t_crop = frame_bgr[ty1:ty2, tx1:tx2]
+                    t_up = cv2.resize(t_crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+                    txt = self._ocr.read_image_bgr(t_up)
+                    if txt:
+                        parts.append(txt)
+                        t_match = self._match_text(txt)
+                        if t_match:
+                            self.last_ocr_text = txt
+                            return t_match
+            title_text = " | ".join(parts)
 
         # 2. Full centered modal region OCR
         crop = self._extract_ocr_crop(frame_bgr)
@@ -974,14 +986,32 @@ class BotCheckGuard:
         crop = frame_bgr[y:y + h, x:x + w]
         return Image.fromarray(cv2.cvtColor(crop, cv2.COLOR_BGR2RGB))
 
+    @staticmethod
+    def _qa_crop_pil_norm(frame_bgr: np.ndarray, box: tuple[int, int, int, int]):
+        """Modalı kırpar; farklı DPI/ölçekte (w < 285 veya w > 345) kanonik 316px'e normalize eder.
+
+        Döndürür: (pil_img, inv_scale). 100% DPI (314..316px) için inv_scale=1.0 ve görsel dokunulmaz.
+        """
+        from PIL import Image
+        x, y, w, h = box
+        crop = frame_bgr[y:y + h, x:x + w]
+        pil = Image.fromarray(cv2.cvtColor(crop, cv2.COLOR_BGR2RGB))
+        if w < 285 or w > 345:
+            scale = 316.0 / float(max(1, w))
+            nw = 316
+            nh = max(60, int(round(h * scale)))
+            resample = Image.Resampling.LANCZOS if scale < 1.0 else Image.Resampling.BICUBIC
+            return pil.resize((nw, nh), resample), float(w) / float(nw)
+        return pil, 1.0
+
     def _qa_click_targets(self, mouse: HumanMouse, click_order, ox: int, oy: int,
-                          box: tuple[int, int, int, int]) -> int:
+                          box: tuple[int, int, int, int], inv_scale: float = 1.0) -> int:
         """Detection merkezlerini (pencere göreli) ekran koordinatına çevirip insan gibi tıklar."""
         x0, y0 = box[0], box[1]
         clicked = 0
         for det in click_order:
-            tx = int(ox + x0 + det.center[0])
-            ty = int(oy + y0 + det.center[1])
+            tx = int(ox + x0 + round(det.center[0] * inv_scale))
+            ty = int(oy + y0 + round(det.center[1] * inv_scale))
             mouse.click(clicked, tx, ty)
             clicked += 1
             mouse.human_pause()
@@ -1004,7 +1034,7 @@ class BotCheckGuard:
             crop_bgr = cur_frame[y:y + h, x:x + w]
             if crop_bgr.size == 0:
                 return False, presses
-            pil = Image.fromarray(cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2RGB))
+            pil, inv_s = self._qa_crop_pil_norm(cur_frame, box)
             angle = _arrow_angle(pil)
             buttons = _rotate_buttons(pil)
             if angle is None or buttons is None:
@@ -1022,7 +1052,11 @@ class BotCheckGuard:
                 logger.warning("QA cevir: %d basışta yukarı gelmedi (açı=%.1f°)", presses, angle)
                 return False, presses
             bx, by = buttons[direction]
-            mouse.click(presses, int(cur_origin[0] + x + bx), int(cur_origin[1] + y + by))
+            mouse.click(
+                presses,
+                int(cur_origin[0] + x + round(bx * inv_s)),
+                int(cur_origin[1] + y + round(by * inv_s)),
+            )
             presses += 1
             time.sleep(0.35)
             cur_frame, cur_origin = self._qa_snapshot(cur_frame, hwnd)
@@ -1034,13 +1068,16 @@ class BotCheckGuard:
 
         # Tamam'a bas
         x, y, w, h = box
-        crop_bgr = cur_frame[y:y + h, x:x + w]
-        pil = Image.fromarray(cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2RGB))
+        pil, inv_s = self._qa_crop_pil_norm(cur_frame, box)
         buttons = _rotate_buttons(pil)
         if buttons is None:
             return False, presses
         tx, ty = buttons["tamam"]
-        mouse.click(presses, int(cur_origin[0] + x + tx), int(cur_origin[1] + y + ty))
+        mouse.click(
+            presses,
+            int(cur_origin[0] + x + round(tx * inv_s)),
+            int(cur_origin[1] + y + round(ty * inv_s)),
+        )
         return True, presses
 
     def _qa_fallback_alarm_enabled(self) -> bool:
@@ -1075,26 +1112,42 @@ class BotCheckGuard:
             if chat_snooze_sec > 0:
                 self._chat_snooze_until_ts = max(self._chat_snooze_until_ts, now + chat_snooze_sec)
 
-    def _qa_apply_solution(self, ttype, result, frame, box, origin, mouse, hwnd, qa_cfg, engine):
+    def _qa_apply_solution(self, ttype, result, frame, box, origin, mouse, hwnd, qa_cfg, engine, inv_scale: float = 1.0):
         """Çözümü uygular (tıklama/sürükleme). Döndürür: (ok, özet, hata_mesajı)."""
         ox, oy = origin
         try:
             if ttype == "islem":
-                math_res = solve_math_expression(frame, engine, modal_box=box)
+                if abs(inv_scale - 1.0) > 1e-3:
+                    bx, by, bw, bh = box
+                    nw = 316
+                    nh = max(60, int(round(bh / inv_scale)))
+                    interp = cv2.INTER_AREA if inv_scale > 1.0 else cv2.INTER_CUBIC
+                    crop_norm = cv2.resize(frame[by:by + bh, bx:bx + bw], (nw, nh), interpolation=interp)
+                    math_res = solve_math_expression(crop_norm, engine, modal_box=(0, 0, nw, nh))
+                    scaled_clicks = [
+                        (int(ox + bx + round(det.center[0] * inv_scale)), int(oy + by + round(det.center[1] * inv_scale)))
+                        for det in math_res.click_order
+                    ]
+                else:
+                    math_res = solve_math_expression(frame, engine, modal_box=box)
+                    scaled_clicks = [
+                        (int(ox + det.center[0]), int(oy + det.center[1]))
+                        for det in math_res.click_order
+                    ]
                 logger.info(
                     "QA math: ifade=%r cevap=%r tuşlar=%s notlar=%s",
                     math_res.expression, math_res.answer, math_res.key_sequence,
                     "; ".join(math_res.notes),
                 )
-                if not math_res.click_order:
+                if not scaled_clicks:
                     self._emit_qa_event("Bot kontrol: İşlem tuşları bulunamadı, tekrar deneniyor")
                     return False, "", f"QA math: tıklanacak tuş bulunamadı (ifade={math_res.expression!r})"
                 self._emit_qa_event(
                     f"Bot kontrol: İşlem çözüldü ({math_res.expression} = {math_res.answer}), tuşlara basılıyor"
                 )
                 clicked = 0
-                for det in math_res.click_order:
-                    mouse.click(clicked, int(ox + det.center[0]), int(oy + det.center[1]))
+                for tx, ty in scaled_clicks:
+                    mouse.click(clicked, tx, ty)
                     clicked += 1
                     mouse.human_pause()
                 return clicked > 0, f"ifade={math_res.expression} cevap={math_res.answer} tuşlar={math_res.key_sequence}", ""
@@ -1103,8 +1156,10 @@ class BotCheckGuard:
                     self._emit_qa_event("Bot kontrol: Parça veya boşluk bulunamadı, tekrar deneniyor")
                     return False, "", "QA kaydir: sürükleme noktaları belirlenemedi"
                 x0, y0 = box[0], box[1]
-                sx, sy = int(ox + x0 + result.drag_from[0]), int(oy + y0 + result.drag_from[1])
-                dx, dy = int(ox + x0 + result.drag_to[0]), int(oy + y0 + result.drag_to[1])
+                sx = int(ox + x0 + round(result.drag_from[0] * inv_scale))
+                sy = int(oy + y0 + round(result.drag_from[1] * inv_scale))
+                dx = int(ox + x0 + round(result.drag_to[0] * inv_scale))
+                dy = int(oy + y0 + round(result.drag_to[1] * inv_scale))
                 self._emit_qa_event("Bot kontrol: Yapboz parçası boşluğa sürükleniyor")
                 mouse.drag(sx, sy, dx, dy)
                 return True, f"sürükle ({sx},{sy})->({dx},{dy})", ""
@@ -1124,7 +1179,7 @@ class BotCheckGuard:
                 self._emit_qa_event(f"Bot kontrol: Doğru seçeneğe tıklanıyor ({labels})")
             else:
                 self._emit_qa_event(f"Bot kontrol: Sırayla tıklanıyor ({labels})")
-            clicked = self._qa_click_targets(mouse, result.click_order, ox, oy, box)
+            clicked = self._qa_click_targets(mouse, result.click_order, ox, oy, box, inv_scale=inv_scale)
             return clicked > 0, "sıra=" + ",".join(str(d.label) for d in result.click_order[:12]), ""
         except Exception as exc:
             logger.error("QA: çözüm uygulanırken hata: %s", exc, exc_info=True)
@@ -1233,7 +1288,7 @@ class BotCheckGuard:
                 # "Geri al" yalnızca daha önce tıklanmış sarı sıra rozetlerini (1, 2...) siler.
                 # Bu yüzden rozet yoksa (veya tıklama rozet sayısını düşürmüyorsa) 'Geri al'a
                 # basmadan doğrudan solve_auto() ile soruyu çözmeye geç.
-                pil_crop = self._qa_crop_pil(frame, box)
+                pil_crop, inv_scale = self._qa_crop_pil_norm(frame, box)
                 try:
                     undo_found, undo_c = detect_undo_state(pil_crop, engine)
                 except Exception:
@@ -1264,8 +1319,8 @@ class BotCheckGuard:
                             min_delay=0.15, max_delay=0.35,
                             speed_factor=float(getattr(qa_cfg, "mouse_speed_factor", 1.0) or 1.0),
                         )
-                        pre_mouse.click(0, int(origin[0] + box[0] + undo_c[0]),
-                                        int(origin[1] + box[1] + undo_c[1]))
+                        pre_mouse.click(0, int(origin[0] + box[0] + round(undo_c[0] * inv_scale)),
+                                        int(origin[1] + box[1] + round(undo_c[1] * inv_scale)))
                         time.sleep(0.55)
                         continue
                 else:
@@ -1334,7 +1389,7 @@ class BotCheckGuard:
                 )
                 try:
                     ok, summary, err = self._qa_apply_solution(
-                        ttype, result, frame, box, origin, mouse, hwnd, qa_cfg, engine)
+                        ttype, result, frame, box, origin, mouse, hwnd, qa_cfg, engine, inv_scale=inv_scale)
                 except Exception as exc:
                     logger.error("QA: çözüm uygulanırken hata: %s", exc, exc_info=True)
                     ok, summary, err = False, "", str(exc)
@@ -1434,7 +1489,7 @@ class BotCheckGuard:
             if not stale:
                 return _dispatch(p_reason, p_frame)
 
-        # Layer 1a: Instant Alfa2 centered verification modal box check (<1 ms)
+        # Layer 1a: Instant Alfa2 verification modal box check (~1.5-2.5 ms, all sizes & positions)
         modal_reason = self._check_alfa2_modal_box(frame_bgr)
         if modal_reason:
             return _dispatch(modal_reason, frame_bgr)
@@ -1444,18 +1499,7 @@ class BotCheckGuard:
         if tmpl_reason:
             return _dispatch(tmpl_reason, frame_bgr)
 
-        # Layer 1c: Satır profiliyle soru penceresi (kutu çizgileri zayıf/parlak temalar dahil)
-        # Yalnızca OCR'ın da modal bulmasına yardımcı olur; yanlış pozitife karşı
-        # pencerenin gerçekten bot kontrol başlığı taşıması OCR ile doğrulanır.
-        if not self._ocr_busy and (time.time() - self._last_ocr_ts) >= max(0.5, float(self.config.ocr_check_interval_sec)):
-            try:
-                dlg_reason = self._check_dialog_box(frame_bgr)
-            except Exception:
-                dlg_reason = None
-            if dlg_reason:
-                return _dispatch(dlg_reason, frame_bgr)
-
-        # Layer 2: Background OCR check every ocr_check_interval_sec
+        # Layer 2: Background OCR + row-profile dialog check every ocr_check_interval_sec (never blocks farming loop!)
         now = time.time()
         if not self._ocr_busy and (now - self._last_ocr_ts) >= max(0.5, float(self.config.ocr_check_interval_sec)):
             self._ocr_busy = True
@@ -1467,8 +1511,14 @@ class BotCheckGuard:
 
             def _worker() -> None:
                 try:
-                    skip_chat = time.time() < self._chat_snooze_until_ts
-                    reason = self._run_ocr_on_frame(frame_ref, skip_chat=skip_chat)
+                    reason = None
+                    try:
+                        reason = self._check_dialog_box(frame_ref)
+                    except Exception:
+                        reason = None
+                    if not reason:
+                        skip_chat = time.time() < self._chat_snooze_until_ts
+                        reason = self._run_ocr_on_frame(frame_ref, skip_chat=skip_chat)
                     if not reason:
                         return
                     with self._lock:

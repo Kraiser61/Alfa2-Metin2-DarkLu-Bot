@@ -1,9 +1,9 @@
 {
-    "version":  "4.0.12",
+    "version":  "4.0.13",
     "repo":  "Kraiser61/Alfa2-Metin2-DarkLu-Bot",
     "version_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/latest/download/version.json",
-    "zip_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/download/v4.0.12/darklu_patch_v4.0.12.zip",
-    "sha256":  "FE289EFF819AAEE97C406864CDA3AD6B1587782DE4B46D0D168E5F7677416584",
+    "zip_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/download/v4.0.13/darklu_patch_v4.0.13.zip",
+    "sha256":  "E16B16D2FDB9A5788DB4F8FD50F1F2AC6F2941C37C53BA6153B185E7539AA792",
     "deps_changed":  false,
-    "notes":  "QA: islem (toplama/cikarma) ve rakam_yaz (mor tema + glif) okuma iyilestirmesi, farkli esya cerceve duzeltmesi, on plan odaklanma ve varsayilan qa_enabled guvenligi. Arayuz: canli BOT COZULUYOR durum bandi, otomatik cozumde bot sayaci guncellemesi, Debugger icinde ayri Bot Kontrol Gunlugu. Metin vazgecme proseduru: once karakterin oldugu yere bos tik + fren + X kapatma."
+    "notes":  "Bot kontrol algilama: uzun tus takimli modallar (islem/rakam_yaz/sayma) + kayma toleransi + Kizil Orman koyu arka plan tespiti (0/17 -\u003e 17/17). Coklu monitor/DPI destegi: Per-Monitor DPI v2, 720p-4K ve %100-%175 DPI uyumlu modal algilama ve kanonik 316px cozucu normalizasyonu, coklu DPI [i][X] hedef paneli/X kapatma/HP%/minimap koordinat okuyucu, dalgali arka plan OCR toleransi."
 }

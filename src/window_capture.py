@@ -15,7 +15,15 @@ user32 = ctypes.windll.user32
 
 
 def enable_dpi_awareness() -> None:
-    """Ensure physical pixel coordinates match across Win32 API and mss on Windows 11 DPI scaling."""
+    """Ensure physical pixel coordinates match across Win32 API and mss on Windows 10/11 mixed-DPI monitors."""
+    try:
+        # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 (-4): gold standard for mixed-DPI multi-monitor setups
+        user32.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+        user32.SetProcessDpiAwarenessContext.restype = wintypes.BOOL
+        if user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
+            return
+    except Exception:
+        pass
     try:
         ctypes.windll.shcore.SetProcessDpiAwareness(2)  # PROCESS_PER_MONITOR_DPI_AWARE
     except Exception:
@@ -23,6 +31,19 @@ def enable_dpi_awareness() -> None:
             user32.SetProcessDPIAware()
         except Exception:
             pass
+
+
+def get_window_dpi_scale(hwnd: Optional[int]) -> float:
+    """Return the Windows DPI scale factor (e.g. 1.0, 1.25, 1.5) for the monitor hosting hwnd."""
+    if not hwnd:
+        return 1.0
+    try:
+        dpi = int(user32.GetDpiForWindow(wintypes.HWND(int(hwnd))) or 96)
+        if 64 <= dpi <= 384:
+            return max(0.75, min(2.5, dpi / 96.0))
+    except Exception:
+        pass
+    return 1.0
 
 
 enable_dpi_awareness()

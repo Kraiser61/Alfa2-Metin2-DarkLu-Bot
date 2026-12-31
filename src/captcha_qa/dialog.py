@@ -34,33 +34,34 @@ def find_dialog_box(frame_bgr) -> tuple[int, int, int, int] | None:
     if w < 640 or h < 400:
         return None
 
-    s = w / 1920.0  # 1920 referans ölçek
+    u = max(0.5, min(w / 1920.0, h / 1032.0))
     gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
 
     cx = w / 2.0
-    half = int(130 * s)
+    # Yatay kayma toleransı (~±60px) için daha kompakt orta şerit örnekle
+    half = int(95 * u)
     x0 = int(max(0, cx - half))
     x1 = int(min(w, cx + half))
-    if x1 - x0 < 80:
+    if x1 - x0 < 60:
         return None
     seg = gray[:, x0:x1]
     row_mean = seg.mean(axis=1)
     row_std = seg.std(axis=1)
-    row_frac = (seg > 52).mean(axis=1)
+    row_frac = (seg > 42).mean(axis=1)
 
-    border = (row_std <= 3.5) & (row_mean >= 50) & (row_mean <= 112) & (row_frac > 0.90)
-    bottom_line = (row_std <= 3.5) & (row_mean >= 99) & (row_mean <= 106) & (row_frac > 0.90)
+    border = (row_std <= 5.5) & (row_mean >= 48) & (row_mean <= 130) & (row_frac > 0.86)
+    bottom_line = (row_std <= 5.5) & (row_mean >= 72) & (row_mean <= 130) & (row_frac > 0.86)
 
     rows = _groups_of(border)
     bottoms = _groups_of(bottom_line)
 
-    min_gap = int(150 * s)
-    max_gap = int(480 * s)
+    min_gap = max(120, min(150, int(145 * u)))
+    max_gap = min(int(h * 0.84), max(700, int(520 * u)))
     cands = []
     for by in bottoms:
-        if by < int(h * 0.20) or by > int(h * 0.98):
+        if by < int(h * 0.28) or by > int(h * 0.90):
             continue
-        above = [r for r in rows if min_gap <= by - r <= max_gap]
+        above = [r for r in rows if int(h * 0.04) <= r <= int(h * 0.60) and min_gap <= by - r <= max_gap]
         if not above:
             continue
         ty = max(above)  # en yakın üst çizgi
@@ -69,7 +70,7 @@ def find_dialog_box(frame_bgr) -> tuple[int, int, int, int] | None:
             continue
         dark_f = float((inner < 95).mean())
         bright_f = float((inner > 110).mean())
-        if dark_f < 0.60 or bright_f < 0.008 or bright_f > 0.35:
+        if dark_f < 0.55 or bright_f < 0.008 or bright_f > 0.40:
             continue
         cands.append((ty, by, dark_f, bright_f))
 
@@ -78,10 +79,31 @@ def find_dialog_box(frame_bgr) -> tuple[int, int, int, int] | None:
 
     # geometrik seçim: içi en koyu (parlak öğe oranı en düşük) aday
     ty, by, _dark_f, _bright_f = max(cands, key=lambda c: c[2] - c[3])
-    box_w = int(round(310 * s))
-    x = int(round(cx - box_w / 2.0))
     y = max(0, ty - 2)
     box_h = by + 3 - y
-    if box_w < 200 or box_h < 100 or x < 0 or x + box_w > w or y + box_h > h:
+
+    # DPI/çözünürlükten bağımsız gerçek genişliği dikey kenarlardan ölç
+    half_scan = max(320, int(360 * u))
+    sx0, sx1 = max(0, int(cx - half_scan)), min(w, int(cx + half_scan))
+    band = gray[ty:by, sx0:sx1]
+    gx = np.abs(cv2.Sobel(band, cv2.CV_32F, 1, 0, ksize=3))
+    col_edge = (gx > 32.0).mean(axis=0)
+    strong_cols = [sx0 + int(i) for i in np.flatnonzero(col_edge >= 0.55)]
+    left_c = [c for c in strong_cols if c < cx - 80]
+    right_c = [c for c in strong_cols if c > cx + 80]
+    if left_c and right_c:
+        x = min(left_c)
+        box_w = max(right_c) - x + 1
+        if not (175 <= box_w <= max(560, int(480 * u))):
+            box_w = int(round(316 * u))
+            x = int(round(cx - box_w / 2.0))
+    else:
+        box_w = int(round(316 * u))
+        x = int(round(cx - box_w / 2.0))
+
+    if box_w < 160 or box_h < 100 or x < 0 or x + box_w > w or y + box_h > h:
         return None
-    return (x, y, box_w, box_h)
+    ar = box_h / float(box_w)
+    if ar < 0.52 or ar > 1.46:
+        return None
+    return (int(x), int(y), int(box_w), int(box_h))
