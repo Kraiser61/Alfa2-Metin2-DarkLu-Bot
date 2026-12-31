@@ -1,9 +1,9 @@
 {
-    "version":  "4.1.3",
+    "version":  "4.1.4",
     "repo":  "Kraiser61/Alfa2-Metin2-DarkLu-Bot",
     "version_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/latest/download/version.json",
-    "zip_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/download/v4.1.3/darklu_patch_v4.1.3.zip",
-    "sha256":  "445127E308FA6216A54FB8DDC42A84CAD6989775F097B4828BBBA545FBC3028D",
-    "deps_changed":  false,
-    "notes":  "Canli Debugger icerisine tek tikla sistem ve GPU tani raporu kaydeden \"Tani Kaydet\" butonu eklendi (masaustune DarkLu_Tani.txt kaydeder)."
+    "zip_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/download/v4.1.4/darklu_patch_v4.1.4.zip",
+    "sha256":  "8B265EF52006E9853B66A620736C2F15B1623CEA6ACAFFFEF7684A4C6C25183F",
+    "deps_changed":  true,
+    "notes":  "GPU duzeltmesi: onnxruntime-gpu==1.24.4 (CUDA 12) sabitlendi. torch 2.5.1+cu124 ile CUDA 13 uyumsuzlugu (cublasLt64_13.dll eksik) giderildi. Guncelle dediginizde onnxruntime-gpu otomatik olarak 1.24.4 surumune guncellenir ve RTX kartlarda YOLO GPU + RapidOCR GPU aktif olur."
 }

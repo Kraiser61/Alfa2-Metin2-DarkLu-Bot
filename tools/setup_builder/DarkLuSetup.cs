@@ -19,8 +19,8 @@ using System.Collections.Generic;
 [assembly: System.Reflection.AssemblyTitle("DarkLu Kurulum")]
 [assembly: System.Reflection.AssemblyDescription("Alfa2 Metin2 - DarkLu Bot Çevrimiçi Kurulum Aracı")]
 [assembly: System.Reflection.AssemblyProduct("Alfa2 Metin2 - DarkLu Bot")]
-[assembly: System.Reflection.AssemblyVersion("4.1.2.0")]
-[assembly: System.Reflection.AssemblyFileVersion("4.1.2.0")]
+[assembly: System.Reflection.AssemblyVersion("4.1.4.0")]
+[assembly: System.Reflection.AssemblyFileVersion("4.1.4.0")]
 
 namespace DarkLuSetup
 {
@@ -1034,9 +1034,21 @@ namespace DarkLuSetup
 
             bool hasCorePkgs = (RunHiddenExitCode(venvPy, "-c \"import numpy, cv2, PIL, mss, rapidocr\"", targetDir, 20000) == 0);
             bool hasOrtAny = (RunHiddenExitCode(venvPy, "-c \"import onnxruntime\"", targetDir, 15000) == 0);
-            bool hasOrtGpu = hasNvidia && (RunHiddenExitCode(venvPy, "-c \"import onnxruntime as o; assert 'CUDAExecutionProvider' in o.get_available_providers()\"", targetDir, 15000) == 0);
+            bool hasOrtGpu = hasNvidia && (RunHiddenExitCode(venvPy, "-c \"import importlib.metadata as m, onnxruntime as o; v=m.version('onnxruntime-gpu'); assert v.startswith('1.24.') and 'CUDAExecutionProvider' in o.get_available_providers()\"", targetDir, 15000) == 0);
             bool hasOrtCpuPkg = hasNvidia && (RunHiddenExitCode(venvPy, "-c \"import importlib.metadata as m; m.version('onnxruntime')\"", targetDir, 10000) == 0);
             bool hasTorchCuda = hasNvidia && (RunHiddenExitCode(venvPy, "-c \"import torch; assert torch.cuda.is_available()\"", targetDir, 30000) == 0);
+            if (hasNvidia && hasOrtGpu && hasTorchCuda && !hasOrtCpuPkg)
+            {
+                // Verify CUDAExecutionProvider actually loads with torch's CUDA 12 DLLs (catches CUDA 12 vs 13 mismatch!)
+                string sessCheck =
+                    "import os,pathlib,importlib.util,onnxruntime as o; " +
+                    "sp=importlib.util.find_spec('torch'); " +
+                    "tl=(pathlib.Path(next(iter(sp.submodule_search_locations)))/'lib') if (sp and sp.submodule_search_locations) else None; " +
+                    "((os.add_dll_directory(str(tl)),os.environ.__setitem__('PATH',str(tl)+os.pathsep+os.environ.get('PATH',''))) if (tl and tl.is_dir()) else None); " +
+                    "s=o.InferenceSession(os.path.join(os.getcwd(),'models','genel.onnx'),providers=['CUDAExecutionProvider','CPUExecutionProvider']); " +
+                    "assert 'CUDAExecutionProvider' in s.get_providers()";
+                hasOrtGpu = (RunHiddenExitCode(venvPy, "-c \"" + sessCheck + "\"", targetDir, 30000) == 0);
+            }
 
             AppendLog(string.Format(
                 "Kontrol sonucu: Temel={0}, ONNX={1}, PyTorch-GPU={2}",
@@ -1304,10 +1316,10 @@ namespace DarkLuSetup
             string cpuReq = Path.Combine(targetDir, "requirements-cpu.txt");
             string cudaReq = Path.Combine(targetDir, "requirements-cuda.txt");
             string cpuBody = "numpy==1.26.4\r\nopencv-python==4.10.0.84\r\npillow==10.4.0\r\nmss==9.0.2\r\nonnxruntime>=1.20.1\r\nrapidocr>=3.10.1\r\n";
-            string cudaBody = "numpy==1.26.4\r\nopencv-python==4.10.0.84\r\npillow==10.4.0\r\nmss==9.0.2\r\nonnxruntime-gpu>=1.20.1\r\nrapidocr>=3.10.1\r\n";
+            string cudaBody = "numpy==1.26.4\r\nopencv-python==4.10.0.84\r\npillow==10.4.0\r\nmss==9.0.2\r\nonnxruntime-gpu==1.24.4\r\nrapidocr>=3.10.1\r\n";
             if (!File.Exists(cpuReq) || File.ReadAllText(cpuReq).IndexOf("rapidocr", StringComparison.OrdinalIgnoreCase) < 0)
                 File.WriteAllText(cpuReq, cpuBody, new UTF8Encoding(false));
-            if (!File.Exists(cudaReq) || File.ReadAllText(cudaReq).IndexOf("rapidocr", StringComparison.OrdinalIgnoreCase) < 0)
+            if (!File.Exists(cudaReq) || File.ReadAllText(cudaReq).IndexOf("onnxruntime-gpu==1.24.4", StringComparison.OrdinalIgnoreCase) < 0 || File.ReadAllText(cudaReq).IndexOf("rapidocr", StringComparison.OrdinalIgnoreCase) < 0)
                 File.WriteAllText(cudaReq, cudaBody, new UTF8Encoding(false));
         }
 
