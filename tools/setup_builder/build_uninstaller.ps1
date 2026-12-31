@@ -1,11 +1,14 @@
 ﻿param(
-    [string]$OutExe = "C:\Users\krais\Desktop\DarkLu\DarkLu_Kaldir.exe"
+    [string]$OutExe = ""
 )
 
 $ErrorActionPreference = "Stop"
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RootDir   = Split-Path -Parent (Split-Path -Parent $ScriptDir)
+if ([string]::IsNullOrWhiteSpace($OutExe)) {
+    $OutExe = Join-Path $RootDir "DarkLu_Kaldir.exe"
+}
 $CsFile    = Join-Path $ScriptDir "DarkLuUninstaller.cs"
 $IcoFile   = Join-Path $RootDir "templates\app_icon.ico"
 $Csc       = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"

@@ -340,6 +340,11 @@ try {{
     foreach ($f in $files) {{
         $rel = $f.FullName.Substring($stageDir.Length).TrimStart('\\', '/')
         $dst = Join-Path $targetDir $rel
+        # Preserve existing user configuration and learned map data on updates
+        $relNorm = $rel.Replace('/', '\\').ToLowerInvariant()
+        if ((($relNorm -eq 'config.json') -or $relNorm.StartsWith('maps\\')) -and (Test-Path -LiteralPath $dst)) {{
+            continue
+        }}
         $dstDir = Split-Path -Parent $dst
         if (-not (Test-Path -LiteralPath $dstDir)) {{
             New-Item -ItemType Directory -Path $dstDir -Force | Out-Null

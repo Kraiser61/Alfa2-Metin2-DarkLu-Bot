@@ -16,8 +16,8 @@ using System.Windows.Forms;
 [assembly: System.Reflection.AssemblyTitle("DarkLu Kaldır")]
 [assembly: System.Reflection.AssemblyDescription("Alfa2 Metin2 - DarkLu Bot Güvenli Kaldırma Aracı")]
 [assembly: System.Reflection.AssemblyProduct("Alfa2 Metin2 - DarkLu Bot")]
-[assembly: System.Reflection.AssemblyVersion("4.0.3.0")]
-[assembly: System.Reflection.AssemblyFileVersion("4.0.3.0")]
+[assembly: System.Reflection.AssemblyVersion("4.1.2.0")]
+[assembly: System.Reflection.AssemblyFileVersion("4.1.2.0")]
 
 namespace DarkLuUninstaller
 {
@@ -230,6 +230,10 @@ namespace DarkLuUninstaller
         {
             "main.py",
             "config.json",
+            "version.json",
+            "requirements-cpu.txt",
+            "requirements-cuda.txt",
+            "README.md",
             "BASLAT.bat",
             "DarkLu_Kaldir.exe"
         };
@@ -723,6 +727,14 @@ namespace DarkLuUninstaller
                         continue;
                     if (SafeDeleteFile(exe))
                         removed++;
+                }
+                foreach (string pattern in new[] { "darklu_setup_*", "darklu_update_*", "darklu_pack_*" })
+                {
+                    foreach (string dir in Directory.GetDirectories(tmp, pattern))
+                    {
+                        if (SafeDeleteDirectory(dir))
+                            removed++;
+                    }
                 }
             }
             catch { }

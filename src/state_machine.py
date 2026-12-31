@@ -26,7 +26,7 @@ from .detectors import (
     detect_right_inventory_left_x,
     is_in_blocked_hud,
 )
-from .input_controller import FailsafeTriggered, InputController
+from .input_controller import FailsafeTriggered, FocusLostPause, InputController
 from .navigator import MapNavigator, Stone3DEstimate, estimate_stone_3d
 from .window_capture import AsyncFrameGrabber, CapturedFrame, WindowCapture, bring_window_to_front, is_window_foreground
 
@@ -170,6 +170,7 @@ class BotEngine:
         self._roam_dir = "e"
         self._walk_tick_sec: float = 0.20
         self._walk_stuck_timeout_sec: float = 1.2
+        self._focus_paused: bool = False
         # Auto-resume after manual bot-check solve (never interacts with verification dialogs)
         self._alarm_prev_mode: str = "IDLE"
         self._alarm_clear_since_ts: float = 0.0
@@ -445,6 +446,7 @@ class BotEngine:
             self._hp_stall_start_ts = 0.0
             self._hp_stall_initial_pct = None
             self._hp_stall_min_pct = None
+            self._focus_paused = False
             self._dbg_last_ocr = "—"
             self._dbg_first_dmg_logged = False
             self._dbg_watch_panel_open = False
@@ -1763,29 +1765,45 @@ class BotEngine:
             self._emit_snapshot(captured.bgr, dets, chosen, hp_visible, fps, infer_ms)
 
             if mode == "FARMING":
-                try:
-                    self._step_farming(captured, dets, chosen, target_status, world_scrolling, center_combat_active)
-                except FailsafeTriggered as exc:
+                if self.target_hwnd is not None and not is_window_foreground(self.target_hwnd):
                     self.input.release_all()
-                    if self.guard.triggered:
-                        self._enter_alarm_state()
-                        self._emit_snapshot(captured.bgr, [], None, False, fps, 0.0)
-                    elif self.mode == "FARMING":
+                    if not self._focus_paused:
+                        self._focus_paused = True
+                        self._dbg("Başka pencereye geçildi — bot durmadı, oyuna dönülünce devam edecek")
+                    self.sub_state = "Oyun penceresi bekleniyor (devam edecek)"
+                else:
+                    if self._focus_paused:
+                        self._focus_paused = False
+                        self._dbg("Oyun penceresi tekrar aktif, devam ediliyor")
+                    try:
+                        self._step_farming(captured, dets, chosen, target_status, world_scrolling, center_combat_active)
+                    except FocusLostPause:
+                        self.input.release_all()
+                        if not self._focus_paused:
+                            self._focus_paused = True
+                            self._dbg("Başka pencereye geçildi — bot durmadı, oyuna dönülünce devam edecek")
+                        self.sub_state = "Oyun penceresi bekleniyor (devam edecek)"
+                    except FailsafeTriggered as exc:
+                        self.input.release_all()
+                        if self.guard.triggered:
+                            self._enter_alarm_state()
+                            self._emit_snapshot(captured.bgr, [], None, False, fps, 0.0)
+                        elif self.mode == "FARMING":
+                            with self._lock:
+                                self.mode = "IDLE"
+                                self.sub_state = "Güvenlik Durdurması"
+                                self.status_text = str(exc)
+                            self._dbg(f"Durduruldu: {exc}")
+                            self._emit_snapshot(None, [], None, False, fps, 0.0)
+                    except Exception as exc:
+                        logger.exception("Farming loop error")
+                        self.input.release_all()
                         with self._lock:
                             self.mode = "IDLE"
-                            self.sub_state = "Güvenlik Durdurması"
-                            self.status_text = str(exc)
-                        self._dbg(f"Durduruldu: {exc}")
+                            self.sub_state = "Hata"
+                            self.status_text = f"Hata nedeniyle durduruldu: {exc}"
+                        self._dbg(f"Hata nedeniyle durduruldu: {exc}")
                         self._emit_snapshot(None, [], None, False, fps, 0.0)
-                except Exception as exc:
-                    logger.exception("Farming loop error")
-                    self.input.release_all()
-                    with self._lock:
-                        self.mode = "IDLE"
-                        self.sub_state = "Hata"
-                        self.status_text = f"Hata nedeniyle durduruldu: {exc}"
-                    self._dbg(f"Hata nedeniyle durduruldu: {exc}")
-                    self._emit_snapshot(None, [], None, False, fps, 0.0)
 
             # Lock quiet ~11 FPS budget (10-12 FPS) on CUDA GPU; light pacing on CPU-only PCs
             if self.detector.using_cuda:

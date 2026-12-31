@@ -71,7 +71,11 @@ VK_CODES: dict[str, int] = {
 
 
 class FailsafeTriggered(Exception):
-    """Raised when stop is requested or the target game window loses focus."""
+    """Raised when stop is requested (Num8 / Durdur / Alarm)."""
+
+
+class FocusLostPause(Exception):
+    """Raised while another window has focus so inputs wait without stopping the bot."""
 
 
 class POINT(ctypes.Structure):
@@ -163,7 +167,7 @@ class InputController:
         if self.abort_event.is_set():
             raise FailsafeTriggered("Durdurma istendi.")
         if target_hwnd is not None and not is_window_foreground(target_hwnd):
-            raise FailsafeTriggered("Oyun penceresi odaktan çıktı; güvenlik için duraklatıldı.")
+            raise FocusLostPause("Oyun penceresi odakta değil; girdi bekletiliyor.")
 
     def _sleep_checked(self, duration: float, target_hwnd: Optional[int]) -> None:
         end_ts = time.perf_counter() + max(0.0, duration)
