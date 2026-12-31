@@ -477,6 +477,7 @@ class BotCheckGuard:
         self._target_hwnd: Optional[int] = None
         self._frame_origin: tuple[int, int] = (0, 0)
         self._input_releaser: Optional[Callable[[], None]] = None
+        self._event_logger: Optional[Callable[[str], None]] = None
         self._qa_last_attempt_ts: float = 0.0
         self._qa_solved_count: int = 0
         self._qa_retry_after_ts: float = 0.0
@@ -493,6 +494,18 @@ class BotCheckGuard:
 
     def set_input_releaser(self, callback: Optional[Callable[[], None]]) -> None:
         self._input_releaser = callback
+
+    def set_event_logger(self, callback: Optional[Callable[[str], None]]) -> None:
+        """Attach a callback (e.g. BotEngine._dbg) to show simple Turkish QA actions in the Live Debugger."""
+        self._event_logger = callback
+
+    def _emit_qa_event(self, msg: str) -> None:
+        cb = self._event_logger
+        if cb is not None:
+            try:
+                cb(msg)
+            except Exception:
+                pass
 
     @property
     def is_alarm_ringing(self) -> bool:
@@ -840,6 +853,20 @@ class BotCheckGuard:
     # ------------------------------------------------------------------
 
     _QA_SOLVABLE_TYPES = ("sayi", "sekil", "sayma", "farkli", "kaydir", "cevir", "rakam_yaz", "islem")
+    _QA_TYPE_LABELS = {
+        "sayi": "Sayı sıralama",
+        "sekil": "Şekil tıklama",
+        "sayma": "Eşya sayma",
+        "farkli": "Farklı eşya",
+        "kaydir": "Parça kaydırma",
+        "cevir": "Ok çevirme",
+        "rakam_yaz": "Rakam yazma",
+        "islem": "Matematik işlemi",
+    }
+
+    @classmethod
+    def _qa_type_label(cls, ttype: str) -> str:
+        return cls._QA_TYPE_LABELS.get(str(ttype or "").strip().lower(), str(ttype or "Bilinmeyen"))
 
     def _qa_find_dialog_box(self, frame_bgr: np.ndarray) -> Optional[tuple[int, int, int, int]]:
         """Tam karede soru penceresini (x, y, w, h) bulur (math_expr + satır profili)."""
@@ -1001,7 +1028,11 @@ class BotCheckGuard:
                     "; ".join(math_res.notes),
                 )
                 if not math_res.click_order:
+                    self._emit_qa_event("Bot kontrol: İşlem tuşları bulunamadı, tekrar deneniyor")
                     return False, "", f"QA math: tıklanacak tuş bulunamadı (ifade={math_res.expression!r})"
+                self._emit_qa_event(
+                    f"Bot kontrol: İşlem çözüldü ({math_res.expression} = {math_res.answer}), tuşlara basılıyor"
+                )
                 clicked = 0
                 for det in math_res.click_order:
                     mouse.click(clicked, int(ox + det.center[0]), int(oy + det.center[1]))
@@ -1010,17 +1041,30 @@ class BotCheckGuard:
                 return clicked > 0, f"ifade={math_res.expression} cevap={math_res.answer} tuşlar={math_res.key_sequence}", ""
             if ttype == "kaydir":
                 if result.drag_from is None or result.drag_to is None:
+                    self._emit_qa_event("Bot kontrol: Parça veya boşluk bulunamadı, tekrar deneniyor")
                     return False, "", "QA kaydir: sürükleme noktaları belirlenemedi"
                 x0, y0 = box[0], box[1]
                 sx, sy = int(ox + x0 + result.drag_from[0]), int(oy + y0 + result.drag_from[1])
                 dx, dy = int(ox + x0 + result.drag_to[0]), int(oy + y0 + result.drag_to[1])
+                self._emit_qa_event("Bot kontrol: Yapboz parçası boşluğa sürükleniyor")
                 mouse.drag(sx, sy, dx, dy)
                 return True, f"sürükle ({sx},{sy})->({dx},{dy})", ""
             if ttype == "cevir":
+                self._emit_qa_event("Bot kontrol: Ok yukarı bakana kadar çevriliyor ve Tamam'a basılıyor")
                 ok, presses = self._qa_solve_rotate(frame, box, origin, mouse, hwnd, qa_cfg)
+                if ok:
+                    self._emit_qa_event(f"Bot kontrol: Ok yukarı getirildi ({presses} tık) ve Tamam'a basıldı")
+                else:
+                    self._emit_qa_event("Bot kontrol: Ok/buton bulunamadı, tekrar deneniyor")
                 return ok, f"{presses} çevirme basışı + Tamam", ""
             if not result.click_order:
+                self._emit_qa_event(f"Bot kontrol: {self._qa_type_label(ttype)} için hedef bulunamadı, tekrar deneniyor")
                 return False, "", f"QA {ttype}: tıklanacak öğe bulunamadı"
+            labels = ", ".join(str(d.label) for d in result.click_order[:8])
+            if ttype in ("sayma", "farkli"):
+                self._emit_qa_event(f"Bot kontrol: Doğru seçeneğe tıklanıyor ({labels})")
+            else:
+                self._emit_qa_event(f"Bot kontrol: Sırayla tıklanıyor ({labels})")
             clicked = self._qa_click_targets(mouse, result.click_order, ox, oy, box)
             return clicked > 0, "sıra=" + ",".join(str(d.label) for d in result.click_order[:12]), ""
         except Exception as exc:
@@ -1044,6 +1088,7 @@ class BotCheckGuard:
             logger.warning("QA: config okunamadı: %s", exc)
             return "failed"
         if not qa_cfg.qa_enabled:
+            self._emit_qa_event("Bot kontrol: Otomatik çözüm kapalı, alarm verilecek")
             return "failed"
 
         # aynı anda iki QA denemesi olmasın
@@ -1059,11 +1104,13 @@ class BotCheckGuard:
             engine = OCREngine()
             if not engine.available:
                 logger.warning("QA: OCR motoru kullanılamıyor; alarm yedeğine düşülüyor")
+                self._emit_qa_event("Bot kontrol: Yazı okuma motoru hazır değil, alarm veriliyor")
                 return "failed"
 
             hwnd = self._target_hwnd
             if hwnd is not None and not self._qa_ensure_foreground(hwnd):
                 logger.warning("QA: oyun penceresi öne getirilemedi; alarm yedeğine düşülüyor")
+                self._emit_qa_event("Bot kontrol: Oyun penceresi öne getirilemedi, alarm veriliyor")
                 return "failed"
 
             # Sabırlı çözüm döngüsü: başarısız olursa / yanlış cevap gelirse /
@@ -1082,6 +1129,7 @@ class BotCheckGuard:
                         # modal kapandıktan sonra da görünür. Alarm çalma; sohbeti sustur.
                         self._qa_clear_trigger(snooze_sec=0.8, chat_snooze_sec=30.0)
                         logger.info("QA: modal penceresi yok (yalnızca sistem mesajı olabilir); alarm iptal, sohbet 30sn susturuldu (reason=%r)", reason)
+                        self._emit_qa_event("Bot kontrol: Ekranda pencere yok (sohbet yazısı), devam ediliyor")
                         return "skip"
                     # tıklamalarımızdan sonra modal kayboldu -> çözüldü
                     self._qa_clear_trigger(snooze_sec=0.35, chat_snooze_sec=60.0)
@@ -1089,6 +1137,9 @@ class BotCheckGuard:
                     logger.info(
                         "QA tester: bot kontrolü (%s) çözüldü ve doğrulandı (deneme=%d; toplam=%d); alarm iptal",
                         last_type, attempt + 1, self._qa_solved_count,
+                    )
+                    self._emit_qa_event(
+                        f"Bot kontrol çözüldü ({self._qa_type_label(last_type)}, {attempt + 1}. deneme) -> devam ediliyor"
                     )
                     return "solved"
 
@@ -1101,6 +1152,7 @@ class BotCheckGuard:
                     undo_found, undo_c = False, None
                 if undo_found and undo_c is not None:
                     logger.info("QA: 'Yanlış cevap' durumu algılandı; 'Geri al'a tıklanıyor (deneme=%d, merkez=%s)", attempt + 1, undo_c)
+                    self._emit_qa_event("Bot kontrol: Yanlış cevap uyarısı çıktı, 'Geri al' butonuna tıklanıyor")
                     pre_mouse = HumanMouse(
                         jitter_px=float(getattr(qa_cfg, "mouse_jitter_px", 4.0) or 4.0),
                         min_delay=0.15, max_delay=0.35,
@@ -1132,20 +1184,26 @@ class BotCheckGuard:
                     self._qa_clear_trigger(snooze_sec=0.6)
                     self._qa_retry_after_ts = time.time() + 0.4
                     logger.info("QA: soru penceresi boş; 0.6sn sonra tekrar bakılacak (alarm yok)")
+                    self._emit_qa_event("Bot kontrol: Soru henüz yüklenmemiş, birazdan tekrar bakılacak")
                     return "skip"
                 if ttype == "test_degil":
                     self._qa_clear_trigger(snooze_sec=3.0)
                     logger.info("QA: bot kontrol testi değil (mağaza/çevrimdışı ekran); alarm iptal (reason=%r)", reason)
+                    self._emit_qa_event("Bot kontrol: Doğrulama penceresi değil, geçildi")
                     return "skip"
                 if ttype not in self._QA_SOLVABLE_TYPES:
                     logger.warning("QA: bilinmeyen test tipi %r (başlık=%r); alarm çalmadan taze kareyle tekrar denenecek", ttype, result.instruction)
+                    self._emit_qa_event("Bot kontrol: Soru tipi anlaşılamadı, tekrar okunuyor")
                     time.sleep(1.0)
                     continue
                 supported = list(getattr(qa_cfg, "supported_test_types", []) or [])
                 if supported and ttype not in supported:
                     logger.warning("QA: '%s' tipi config'te kapalı; alarm çalmadan tekrar denenecek", ttype)
+                    self._emit_qa_event(f"Bot kontrol: {self._qa_type_label(ttype)} ayarlardan kapalı")
                     time.sleep(1.0)
                     continue
+
+                self._emit_qa_event(f"Bot kontrol algılandı: {self._qa_type_label(ttype)} (deneme {attempt + 1})")
 
                 # Farming sırasında basılı tutulan tuşlar varsa bırak
                 if self._input_releaser is not None:
@@ -1196,10 +1254,15 @@ class BotCheckGuard:
                         "QA tester: bot kontrolü (%s) çözüldü ve doğrulandı (deneme=%d; toplam=%d); alarm iptal",
                         ttype, attempt + 1, self._qa_solved_count,
                     )
+                    self._emit_qa_event(
+                        f"Bot kontrol çözüldü ({self._qa_type_label(ttype)}, {attempt + 1}. deneme) -> devam ediliyor"
+                    )
                     return "solved"
                 logger.warning("QA: tıklama sonrası modal hâlâ görünüyor (%s, %s); düzeltip yeniden denenecek (deneme=%d)", ttype, summary, attempt + 1)
+                self._emit_qa_event("Bot kontrol: Pencere kapanmadı, tekrar deneniyor")
 
             logger.warning("QA: %d denemede çözülemedi; alarm çalmadan kısa süre sonra yeniden denenecek", max_attempts)
+            self._emit_qa_event(f"Bot kontrol: {max_attempts} denemede çözülemedi, kısa süre sonra tekrar bakılacak")
             self._qa_clear_trigger(snooze_sec=2.0, chat_snooze_sec=15.0)
             return "skip"
         except Exception as exc:

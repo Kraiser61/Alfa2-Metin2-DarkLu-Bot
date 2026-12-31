@@ -1,9 +1,9 @@
 {
-  "version": "4.0.8",
-  "repo": "Kraiser61/Alfa2-Metin2-DarkLu-Bot",
-  "version_url": "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/latest/download/version.json",
-  "zip_url": "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/download/v4.0.8/darklu_patch_v4.0.8.zip",
-  "sha256": "76B812B54CA9852CE4062CB887BA7E5D07DBA8BF27E75C803E1A3709F37B05B7",
-  "deps_changed": false,
-  "notes": "QA: yildiz/besgen/altigen/dikdortgen sekil destegi, sayma referans esya tespiti duzeltmesi, baslik OCR iyilestirmesi."
+    "version":  "4.0.10",
+    "repo":  "Kraiser61/Alfa2-Metin2-DarkLu-Bot",
+    "version_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/latest/download/version.json",
+    "zip_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/download/v4.0.10/darklu_patch_v4.0.10.zip",
+    "sha256":  "6E2328D6194857007A12E1EB7F699629089803B7B11B3353BB91E814B4FE8FA6",
+    "deps_changed":  false,
+    "notes":  "Onizlemedeki ust/alt yatay cizgiler kaldirildi, Canli Debugger\u0027a sade Turkce bot kontrol hamle gunlugu eklendi."
 }

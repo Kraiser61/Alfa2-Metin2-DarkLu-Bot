@@ -4,6 +4,7 @@ from __future__ import annotations
 import ctypes
 from ctypes import wintypes
 import queue
+import threading
 import tkinter as tk
 from tkinter import font as tkfont
 from tkinter import ttk
@@ -15,6 +16,13 @@ from PIL import Image, ImageTk
 from .config import AppConfig, MAP_PROFILE_LABELS, TEMPLATES_DIR, models_for_map_profile
 from .input_controller import has_modifier_pressed, is_key_pressed
 from .state_machine import BotEngine, EngineSnapshot
+from .updater import (
+    UpdateCheckResult,
+    check_for_updates,
+    download_and_stage_update,
+    launch_apply_and_restart,
+    load_local_manifest,
+)
 from .window_capture import WindowInfo, choose_best_window_index, is_window_foreground, list_open_windows
 
 _user32 = ctypes.windll.user32
@@ -146,6 +154,17 @@ class AppGUI:
         self.dbg_text: Optional[tk.Text] = None
         self._dist_buttons: dict[int, tk.Button] = {}
         self._map_buttons: dict[str, tk.Button] = {}
+        self._upd_win: Optional[tk.Toplevel] = None
+        self._upd_queue: "queue.Queue[tuple]" = queue.Queue()
+        self._upd_cancel_event: Optional[threading.Event] = None
+        self._upd_info: Optional[UpdateCheckResult] = None
+        self._upd_state: str = "idle"
+        self._upd_anim_pos: float = 0.0
+        self._upd_anim_dir: float = 1.0
+        self._upd_poll_after: Optional[str] = None
+        self._upd_anim_after: Optional[str] = None
+        self._upd_widgets: dict[str, tk.Misc] = {}
+        self._upd_bar_fill_id: Optional[int] = None
 
         self.root = tk.Tk()
         self.root.title("DarkLu")
@@ -189,7 +208,9 @@ class AppGUI:
         cfg.max_metin_distance_m = float(cur_dist if cur_dist in ALLOWED_MAX_DISTANCES else 20)
         cur_prof = str(getattr(cfg, "map_profile", "sohan") or "sohan").strip().lower()
         cfg.map_profile = cur_prof if cur_prof in ALLOWED_MAP_PROFILES else "sohan"
-        cfg.hp_stall_timeout_sec = 12.0
+        cfg.hp_stall_timeout_sec = max(1.0, min(120.0, float(getattr(cfg, "hp_stall_timeout_sec", 12.0))))
+        cfg.abandon_turn_angle_deg = max(0.0, min(360.0, float(getattr(cfg, "abandon_turn_angle_deg", 120.0))))
+        cfg.abandon_walk_sec = max(0.0, min(30.0, float(getattr(cfg, "abandon_walk_sec", 4.0))))
         cfg.hp_stall_min_drop_pct = 3.0
         cfg.attack_duration_sec = max(16.0, float(cfg.attack_duration_sec))
         cfg.confidence_threshold = max(0.32, min(0.36, float(cfg.confidence_threshold)))
@@ -693,14 +714,80 @@ class AppGUI:
             self._dist_buttons[d_val] = b_dist
         self._refresh_distance_buttons()
 
+        # Row 4: Editable Takılma Kuralı (stall timeout sec)
+        tk.Frame(rules_box, bg=BORDER_SUBTLE, height=1).grid(
+            row=3, column=0, columnspan=2, sticky="ew", pady=3
+        )
+        tk.Label(
+            rules_box,
+            text="Takılma Kuralı",
+            bg=BG_INSET,
+            fg=TEXT_MUTED,
+            font=(self._ui_font, 8),
+            anchor="w",
+        ).grid(row=4, column=0, sticky="w", pady=1)
+
+        stall_wrap = tk.Frame(rules_box, bg=BG_INSET)
+        stall_wrap.grid(row=4, column=1, sticky="e", pady=1)
+
+        self._stall_sec_var = tk.StringVar(value=self._fmt_num(self.config.hp_stall_timeout_sec))
+        self.ent_stall_sec = self._make_num_entry(stall_wrap, self._stall_sec_var, width=4)
+        self.ent_stall_sec.pack(side=tk.LEFT)
+        self._bind_num_entry(self.ent_stall_sec, self._stall_sec_var, "hp_stall_timeout_sec", 1.0, 120.0, "Takılma süresi", " sn")
+        tk.Label(
+            stall_wrap,
+            text=" sn / %97 HP",
+            bg=BG_INSET,
+            fg=TEXT_SECONDARY,
+            font=(self._mono_font, 8),
+        ).pack(side=tk.LEFT)
+
+        # Row 6: Editable Terk Manevrası (angle deg + walk sec)
+        tk.Frame(rules_box, bg=BORDER_SUBTLE, height=1).grid(
+            row=5, column=0, columnspan=2, sticky="ew", pady=3
+        )
+        tk.Label(
+            rules_box,
+            text="Terk Manevrası",
+            bg=BG_INSET,
+            fg=TEXT_MUTED,
+            font=(self._ui_font, 8),
+            anchor="w",
+        ).grid(row=6, column=0, sticky="w", pady=1)
+
+        abandon_wrap = tk.Frame(rules_box, bg=BG_INSET)
+        abandon_wrap.grid(row=6, column=1, sticky="e", pady=1)
+
+        self._abandon_deg_var = tk.StringVar(value=self._fmt_num(getattr(self.config, "abandon_turn_angle_deg", 120.0)))
+        self.ent_abandon_deg = self._make_num_entry(abandon_wrap, self._abandon_deg_var, width=4)
+        self.ent_abandon_deg.pack(side=tk.LEFT)
+        self._bind_num_entry(self.ent_abandon_deg, self._abandon_deg_var, "abandon_turn_angle_deg", 0.0, 360.0, "Terk açısı", "°")
+        tk.Label(
+            abandon_wrap,
+            text="° + ",
+            bg=BG_INSET,
+            fg=TEXT_SECONDARY,
+            font=(self._mono_font, 8),
+        ).pack(side=tk.LEFT)
+
+        self._abandon_walk_var = tk.StringVar(value=self._fmt_num(getattr(self.config, "abandon_walk_sec", 4.0)))
+        self.ent_abandon_walk = self._make_num_entry(abandon_wrap, self._abandon_walk_var, width=3)
+        self.ent_abandon_walk.pack(side=tk.LEFT)
+        self._bind_num_entry(self.ent_abandon_walk, self._abandon_walk_var, "abandon_walk_sec", 0.0, 30.0, "Terk yürüme süresi", " sn")
+        tk.Label(
+            abandon_wrap,
+            text=" sn",
+            bg=BG_INSET,
+            fg=TEXT_SECONDARY,
+            font=(self._mono_font, 8),
+        ).pack(side=tk.LEFT)
+
         rules = [
-            ("Takılma Kuralı", "12 sn / %97 HP"),
-            ("Terk Manevrası", "120° dön + 4 sn yürü"),
             ("Tarama Turu", "12 × 30° + 4 sn"),
             ("Dolu Metin", "< %95 HP atla"),
             ("Koruma", "Sadece sesli uyarı"),
         ]
-        for idx, (rk, rv) in enumerate(rules, start=2):
+        for idx, (rk, rv) in enumerate(rules, start=4):
             tk.Frame(rules_box, bg=BORDER_SUBTLE, height=1).grid(
                 row=idx * 2 - 1, column=0, columnspan=2, sticky="ew", pady=3
             )
@@ -767,11 +854,12 @@ class AppGUI:
 
         foot_btns = tk.Frame(foot_card, bg=BG_CARD)
         foot_btns.pack(fill=tk.X)
-        foot_btns.columnconfigure(0, weight=1)
+        foot_btns.columnconfigure(0, weight=3)
+        foot_btns.columnconfigure(1, weight=2)
 
         self.btn_debugger = tk.Button(
             foot_btns,
-            text="Canlı Debugger Penceresi",
+            text="Canlı Debugger",
             command=self._open_debugger,
             bg=BG_CONTROL,
             fg=TEXT_PRIMARY,
@@ -785,8 +873,27 @@ class AppGUI:
             highlightthickness=1,
             highlightbackground=BORDER_FOCUS,
         )
-        self.btn_debugger.grid(row=0, column=0, sticky="ew")
+        self.btn_debugger.grid(row=0, column=0, sticky="ew", padx=(0, 6))
         self._bind_hover(self.btn_debugger, BG_CONTROL, BG_CONTROL_HOV)
+
+        self.btn_update = tk.Button(
+            foot_btns,
+            text="Güncelle",
+            command=self._open_updater,
+            bg=BG_CONTROL,
+            fg=TEXT_PRIMARY,
+            activebackground=BG_CONTROL_ACT,
+            activeforeground="#FFFFFF",
+            font=(self._ui_font, 9, "bold"),
+            relief=tk.FLAT,
+            bd=0,
+            pady=8,
+            cursor="hand2",
+            highlightthickness=1,
+            highlightbackground=BORDER_FOCUS,
+        )
+        self.btn_update.grid(row=0, column=1, sticky="ew", padx=(2, 0))
+        self._bind_hover(self.btn_update, BG_CONTROL, BG_CONTROL_HOV)
 
     def _open_debugger(self) -> None:
         """Open (or focus) the separate Live Debugger popup window."""
@@ -975,6 +1082,520 @@ class AppGUI:
         self.dbg_text = None
         self._last_rendered_dbg_events = []
 
+    def _center_popup(self, win: tk.Toplevel, width: int, height: int) -> None:
+        try:
+            self.root.update_idletasks()
+            rx = self.root.winfo_rootx()
+            ry = self.root.winfo_rooty()
+            rw = self.root.winfo_width()
+            rh = self.root.winfo_height()
+            px = max(20, rx + (rw - width) // 2)
+            py = max(20, ry + (rh - height) // 2)
+            win.geometry(f"{width}x{height}+{px}+{py}")
+        except Exception:
+            win.geometry(f"{width}x{height}")
+
+    def _open_updater(self) -> None:
+        """Open (or focus) the theme-matching GitHub update popup and start checking."""
+        if self._upd_win is not None and self._upd_win.winfo_exists():
+            try:
+                self._upd_win.deiconify()
+                self._upd_win.lift()
+                self._upd_win.focus_force()
+            except Exception:
+                pass
+            if self._upd_state not in ("checking", "downloading", "applying"):
+                self._start_update_check()
+            return
+
+        win = tk.Toplevel(self.root)
+        win.title("DarkLu — Güncelleme")
+        win.resizable(False, False)
+        win.configure(bg=BG_APP)
+        win.transient(self.root)
+        win.protocol("WM_DELETE_WINDOW", self._close_updater)
+        self._center_popup(win, 456, 250)
+        _apply_win11_dark_titlebar(win)
+        self._upd_win = win
+
+        card = tk.Frame(
+            win,
+            bg=BG_CARD,
+            padx=18,
+            pady=16,
+            highlightthickness=1,
+            highlightbackground=BORDER_SUBTLE,
+        )
+        card.pack(fill=tk.BOTH, expand=True, padx=12, pady=12)
+
+        hdr = tk.Frame(card, bg=BG_CARD)
+        hdr.pack(fill=tk.X, pady=(0, 10))
+
+        badge = tk.Label(
+            hdr,
+            text="KONTROL",
+            bg=PILL_WATCH_BG,
+            fg=PILL_WATCH_FG,
+            font=(self._ui_font, 7, "bold"),
+            padx=8,
+            pady=2,
+        )
+        badge.pack(side=tk.LEFT)
+
+        local_ver = load_local_manifest().version
+        ver_lbl = tk.Label(
+            hdr,
+            text=f"Mevcut: v{local_ver}",
+            bg=BG_CARD,
+            fg=TEXT_MUTED,
+            font=(self._mono_font, 8),
+        )
+        ver_lbl.pack(side=tk.RIGHT)
+
+        title_lbl = tk.Label(
+            card,
+            text="Güncelleme kontrol ediliyor...",
+            bg=BG_CARD,
+            fg=TEXT_PRIMARY,
+            font=(self._ui_font, 11, "bold"),
+            anchor="w",
+        )
+        title_lbl.pack(fill=tk.X, pady=(0, 4))
+
+        desc_lbl = tk.Label(
+            card,
+            text="GitHub deposundan en son sürüm bilgisi alınıyor.",
+            bg=BG_CARD,
+            fg=TEXT_SECONDARY,
+            font=(self._ui_font, 9),
+            anchor="w",
+            justify=tk.LEFT,
+            wraplength=370,
+        )
+        desc_lbl.pack(fill=tk.X, pady=(0, 10))
+
+        notes_box = tk.Frame(
+            card,
+            bg=BG_INSET,
+            padx=10,
+            pady=7,
+            highlightthickness=1,
+            highlightbackground=BORDER_SUBTLE,
+        )
+        notes_lbl = tk.Label(
+            notes_box,
+            text="",
+            bg=BG_INSET,
+            fg=TEXT_SECONDARY,
+            font=(self._ui_font, 8),
+            anchor="w",
+            justify=tk.LEFT,
+            wraplength=348,
+        )
+        notes_lbl.pack(fill=tk.X)
+
+        bar_frame = tk.Frame(card, bg=BG_CARD)
+        bar_canvas = tk.Canvas(
+            bar_frame,
+            height=8,
+            bg=SEG_TRACK_BG,
+            highlightthickness=1,
+            highlightbackground=BORDER_FOCUS,
+        )
+        bar_canvas.pack(fill=tk.X)
+        self._upd_bar_fill_id = bar_canvas.create_rectangle(0, 0, 0, 8, fill=ACCENT_WATCH, width=0)
+
+        progress_lbl = tk.Label(
+            bar_frame,
+            text="",
+            bg=BG_CARD,
+            fg=TEXT_MUTED,
+            font=(self._mono_font, 8),
+            anchor="e",
+        )
+        progress_lbl.pack(fill=tk.X, pady=(4, 0))
+
+        btn_row = tk.Frame(card, bg=BG_CARD)
+        btn_row.pack(side=tk.BOTTOM, fill=tk.X, pady=(10, 0))
+
+        btn_close = tk.Button(
+            btn_row,
+            text="Kapat",
+            command=self._close_updater,
+            bg=BG_CONTROL,
+            fg=TEXT_PRIMARY,
+            activebackground=BG_CONTROL_ACT,
+            activeforeground="#FFFFFF",
+            font=(self._ui_font, 9, "bold"),
+            relief=tk.FLAT,
+            bd=0,
+            padx=16,
+            pady=7,
+            cursor="hand2",
+            highlightthickness=1,
+            highlightbackground=BORDER_FOCUS,
+        )
+        btn_close.pack(side=tk.RIGHT)
+        self._bind_hover(btn_close, BG_CONTROL, BG_CONTROL_HOV)
+
+        btn_action = tk.Button(
+            btn_row,
+            text="İndir",
+            command=self._on_updater_action,
+            bg=ACCENT_START,
+            fg="#FFFFFF",
+            activebackground=ACCENT_START_ACT,
+            activeforeground="#FFFFFF",
+            font=(self._ui_font, 9, "bold"),
+            relief=tk.FLAT,
+            bd=0,
+            padx=18,
+            pady=7,
+            cursor="hand2",
+        )
+        self._bind_hover(btn_action, ACCENT_START, ACCENT_START_HOV)
+
+        self._upd_widgets = {
+            "badge": badge,
+            "ver_lbl": ver_lbl,
+            "title_lbl": title_lbl,
+            "desc_lbl": desc_lbl,
+            "notes_box": notes_box,
+            "notes_lbl": notes_lbl,
+            "bar_frame": bar_frame,
+            "bar_canvas": bar_canvas,
+            "progress_lbl": progress_lbl,
+            "btn_close": btn_close,
+            "btn_action": btn_action,
+        }
+
+        self._start_update_check()
+
+    def _stop_updater_timers(self) -> None:
+        if self._upd_anim_after is not None:
+            try:
+                self.root.after_cancel(self._upd_anim_after)
+            except Exception:
+                pass
+            self._upd_anim_after = None
+        if self._upd_poll_after is not None:
+            try:
+                self.root.after_cancel(self._upd_poll_after)
+            except Exception:
+                pass
+            self._upd_poll_after = None
+
+    def _close_updater(self) -> None:
+        if self._upd_state == "applying":
+            return
+        if self._upd_cancel_event is not None:
+            self._upd_cancel_event.set()
+            self._upd_cancel_event = None
+        self._stop_updater_timers()
+        if self._upd_win is not None:
+            try:
+                self._upd_win.destroy()
+            except Exception:
+                pass
+        self._upd_win = None
+        self._upd_widgets = {}
+        self._upd_bar_fill_id = None
+        self._upd_state = "idle"
+        self._upd_info = None
+
+    def _set_updater_bar(self, frac: float, color: str) -> None:
+        canvas = self._upd_widgets.get("bar_canvas")
+        if not isinstance(canvas, tk.Canvas) or self._upd_bar_fill_id is None:
+            return
+        w = max(1, canvas.winfo_width() or 366)
+        x2 = int(round(max(0.0, min(1.0, frac)) * w))
+        canvas.coords(self._upd_bar_fill_id, 0, 0, x2, 10)
+        canvas.itemconfigure(self._upd_bar_fill_id, fill=color)
+
+    def _animate_updater_bar(self) -> None:
+        self._upd_anim_after = None
+        if self._upd_win is None or not self._upd_win.winfo_exists():
+            return
+        if self._upd_state != "checking":
+            return
+        canvas = self._upd_widgets.get("bar_canvas")
+        if isinstance(canvas, tk.Canvas) and self._upd_bar_fill_id is not None:
+            w = max(1, canvas.winfo_width() or 366)
+            seg = max(48, int(w * 0.28))
+            step = 0.045
+            self._upd_anim_pos += step * self._upd_anim_dir
+            if self._upd_anim_pos >= 1.0:
+                self._upd_anim_pos = 1.0
+                self._upd_anim_dir = -1.0
+            elif self._upd_anim_pos <= 0.0:
+                self._upd_anim_pos = 0.0
+                self._upd_anim_dir = 1.0
+            x1 = int(round(self._upd_anim_pos * max(1, w - seg)))
+            canvas.coords(self._upd_bar_fill_id, x1, 0, x1 + seg, 10)
+            canvas.itemconfigure(self._upd_bar_fill_id, fill=ACCENT_WATCH)
+        self._upd_anim_after = self.root.after(30, self._animate_updater_bar)
+
+    def _set_updater_state(
+        self,
+        state: str,
+        badge_txt: str,
+        badge_bg: str,
+        badge_fg: str,
+        title: str,
+        desc: str,
+        notes: str = "",
+        show_bar: bool = False,
+        progress_txt: str = "",
+        action_txt: Optional[str] = None,
+        close_txt: str = "Kapat",
+        close_enabled: bool = True,
+    ) -> None:
+        if self._upd_win is None or not self._upd_win.winfo_exists():
+            return
+        self._upd_state = state
+        w = self._upd_widgets
+        w["badge"].configure(text=badge_txt, bg=badge_bg, fg=badge_fg)  # type: ignore[call-arg]
+        w["title_lbl"].configure(text=title)  # type: ignore[call-arg]
+        w["desc_lbl"].configure(text=desc)  # type: ignore[call-arg]
+
+        notes_box = w["notes_box"]
+        if notes:
+            w["notes_lbl"].configure(text=notes)  # type: ignore[call-arg]
+            notes_box.pack(fill=tk.X, pady=(0, 8))
+        else:
+            notes_box.pack_forget()
+
+        bar_frame = w["bar_frame"]
+        if show_bar:
+            w["progress_lbl"].configure(text=progress_txt)  # type: ignore[call-arg]
+            bar_frame.pack(fill=tk.X, pady=(2, 0))
+        else:
+            bar_frame.pack_forget()
+
+        btn_action = w["btn_action"]
+        if action_txt:
+            btn_action.configure(text=action_txt, state=tk.NORMAL)  # type: ignore[call-arg]
+            btn_action.pack(side=tk.RIGHT, padx=(0, 8))
+        else:
+            btn_action.pack_forget()
+
+        btn_close = w["btn_close"]
+        btn_close.configure(text=close_txt, state=tk.NORMAL if close_enabled else tk.DISABLED)  # type: ignore[call-arg]
+
+        # Adjust dialog size neatly so no state is clipped at any DPI or note length
+        try:
+            self._upd_win.update_idletasks()
+            base_w = 456
+            base_h = 296 if notes else 246
+            target_w = max(base_w, self._upd_win.winfo_reqwidth())
+            target_h = max(base_h, self._upd_win.winfo_reqheight() + 8)
+            rx = self._upd_win.winfo_x()
+            ry = self._upd_win.winfo_y()
+            self._upd_win.geometry(f"{target_w}x{target_h}+{rx}+{ry}")
+        except Exception:
+            pass
+
+    def _clear_updater_queue(self) -> None:
+        while True:
+            try:
+                self._upd_queue.get_nowait()
+            except queue.Empty:
+                break
+
+    def _start_update_check(self) -> None:
+        self._stop_updater_timers()
+        self._clear_updater_queue()
+        self._upd_info = None
+        local_ver = load_local_manifest().version
+        if self._upd_widgets:
+            self._upd_widgets["ver_lbl"].configure(text=f"Mevcut: v{local_ver}")  # type: ignore[call-arg]
+        self._set_updater_state(
+            state="checking",
+            badge_txt="KONTROL",
+            badge_bg=PILL_WATCH_BG,
+            badge_fg=PILL_WATCH_FG,
+            title="Güncelleme kontrol ediliyor...",
+            desc="GitHub deposundan en son sürüm bilgisi alınıyor.",
+            show_bar=True,
+            progress_txt="",
+            action_txt=None,
+            close_txt="Kapat",
+        )
+        self._upd_anim_pos = 0.0
+        self._upd_anim_dir = 1.0
+        self._animate_updater_bar()
+
+        def _worker() -> None:
+            res = check_for_updates()
+            self._upd_queue.put(("check_done", res))
+
+        threading.Thread(target=_worker, daemon=True).start()
+        self._upd_poll_after = self.root.after(60, self._poll_updater_events)
+
+    def _on_updater_action(self) -> None:
+        if self._upd_state == "available" and self._upd_info is not None:
+            self._start_update_download(self._upd_info)
+        elif self._upd_state == "error":
+            self._start_update_check()
+
+    def _start_update_download(self, info: UpdateCheckResult) -> None:
+        self._stop_updater_timers()
+        self._clear_updater_queue()
+        cancel_ev = threading.Event()
+        self._upd_cancel_event = cancel_ev
+        self._set_updater_state(
+            state="downloading",
+            badge_txt="İNDİRİLİYOR",
+            badge_bg=PILL_WATCH_BG,
+            badge_fg=PILL_WATCH_FG,
+            title=f"Güncelleme indiriliyor (v{info.remote_version})...",
+            desc="Lütfen bekleyin, dosyalar indiriliyor ve doğrulanıyor.",
+            show_bar=True,
+            progress_txt="%0",
+            action_txt=None,
+            close_txt="İptal",
+        )
+        self._set_updater_bar(0.0, ACCENT_START)
+
+        def _progress(downloaded: int, total: int, stage: str) -> None:
+            self._upd_queue.put(("progress", downloaded, total, stage))
+
+        def _worker() -> None:
+            try:
+                temp_dir, stage_dir = download_and_stage_update(
+                    info, on_progress=_progress, cancel_event=cancel_ev
+                )
+                self._upd_queue.put(("download_done", temp_dir, stage_dir, info.deps_changed))
+            except InterruptedError:
+                self._upd_queue.put(("cancelled",))
+            except Exception as exc:
+                self._upd_queue.put(("download_error", str(exc)))
+
+        threading.Thread(target=_worker, daemon=True).start()
+        self._upd_poll_after = self.root.after(50, self._poll_updater_events)
+
+    def _poll_updater_events(self) -> None:
+        self._upd_poll_after = None
+        if self._closed or self._upd_win is None or not self._upd_win.winfo_exists():
+            return
+        keep_polling = self._upd_state in ("checking", "downloading")
+        while True:
+            try:
+                ev = self._upd_queue.get_nowait()
+            except queue.Empty:
+                break
+            kind = ev[0]
+            if kind == "check_done":
+                res: UpdateCheckResult = ev[1]
+                keep_polling = False
+                if res.error:
+                    self._set_updater_state(
+                        state="error",
+                        badge_txt="HATA",
+                        badge_bg=PILL_ALARM_BG,
+                        badge_fg=PILL_ALARM_FG,
+                        title="Güncelleme kontrol edilemedi",
+                        desc=res.error,
+                        action_txt="Tekrar Dene",
+                        close_txt="Kapat",
+                    )
+                elif res.has_update:
+                    self._upd_info = res
+                    self._set_updater_state(
+                        state="available",
+                        badge_txt="YENİ SÜRÜM",
+                        badge_bg=PILL_RUN_BG,
+                        badge_fg=PILL_RUN_FG,
+                        title=f"Yeni güncelleme var: v{res.remote_version}",
+                        desc=f"Mevcut sürüm v{res.local_version}. İndir'e basınca uygulama kapanıp güncellenecek ve tekrar açılacak.",
+                        notes=res.notes[:240] if res.notes else "",
+                        action_txt="İndir",
+                        close_txt="Kapat",
+                    )
+                else:
+                    self._set_updater_state(
+                        state="up_to_date",
+                        badge_txt="GÜNCEL",
+                        badge_bg=PILL_RUN_BG,
+                        badge_fg=PILL_RUN_FG,
+                        title="Güncelleme yok",
+                        desc=f"En güncel sürümü kullanıyorsunuz (v{res.local_version}).",
+                        action_txt=None,
+                        close_txt="Kapat",
+                    )
+            elif kind == "progress":
+                _, downloaded, total, stage = ev
+                if total > 0:
+                    frac = max(0.0, min(1.0, downloaded / total))
+                    pct = int(round(frac * 100))
+                    if stage != "İndiriliyor...":
+                        p_txt = stage
+                    elif total >= 1048576:
+                        p_txt = f"%{pct}  ({downloaded / 1048576:.1f} / {total / 1048576:.1f} MB)"
+                    else:
+                        p_txt = f"%{pct}  ({downloaded / 1024:.0f} / {total / 1024:.0f} KB)"
+                    self._set_updater_bar(frac, ACCENT_START)
+                else:
+                    p_txt = f"{stage} ({downloaded / 1024:.0f} KB)"
+                    self._set_updater_bar(0.5, ACCENT_WATCH)
+                if self._upd_widgets:
+                    self._upd_widgets["progress_lbl"].configure(text=p_txt)  # type: ignore[call-arg]
+            elif kind == "download_done":
+                _, temp_dir, stage_dir, deps_changed = ev
+                keep_polling = False
+                self._upd_cancel_event = None
+                self._set_updater_state(
+                    state="applying",
+                    badge_txt="KURULUYOR",
+                    badge_bg=PILL_RUN_BG,
+                    badge_fg=PILL_RUN_FG,
+                    title="Güncelleme kuruluyor...",
+                    desc="Uygulama kapatılıyor, güncelleme uygulanıp tekrar açılacak.",
+                    show_bar=True,
+                    progress_txt="%100",
+                    action_txt=None,
+                    close_txt="Bekleyin",
+                    close_enabled=False,
+                )
+                self._set_updater_bar(1.0, ACCENT_START)
+                try:
+                    launch_apply_and_restart(temp_dir, stage_dir, deps_changed=bool(deps_changed))
+                except Exception as exc:
+                    self._set_updater_state(
+                        state="error",
+                        badge_txt="HATA",
+                        badge_bg=PILL_ALARM_BG,
+                        badge_fg=PILL_ALARM_FG,
+                        title="Güncelleme başlatılamadı",
+                        desc=str(exc),
+                        action_txt="Tekrar Dene",
+                        close_txt="Kapat",
+                    )
+                    return
+                self.root.after(250, self._on_close)
+                return
+            elif kind == "cancelled":
+                keep_polling = False
+                self._upd_cancel_event = None
+                return
+            elif kind == "download_error":
+                _, err_msg = ev
+                keep_polling = False
+                self._upd_cancel_event = None
+                self._set_updater_state(
+                    state="error",
+                    badge_txt="HATA",
+                    badge_bg=PILL_ALARM_BG,
+                    badge_fg=PILL_ALARM_FG,
+                    title="Güncelleme indirilemedi",
+                    desc=err_msg,
+                    action_txt="Tekrar Dene",
+                    close_txt="Kapat",
+                )
+
+        if keep_polling:
+            self._upd_poll_after = self.root.after(50, self._poll_updater_events)
+
     def _write_debug_events(self, events: list[str]) -> None:
         if self.dbg_text is None:
             return
@@ -983,13 +1604,13 @@ class AppGUI:
         self.dbg_text.delete("1.0", tk.END)
         for line in self._last_rendered_dbg_events:
             low = line.lower()
-            if any(k in low for k in ("bırakıldı", "başkası", "durduruldu", "alarm")):
+            if any(k in low for k in ("bırakıldı", "başkası", "durduruldu", "alarm", "yanlış cevap", "kapanmadı", "anlaşılamadı", "bulunamadı")):
                 tag = "err"
-            elif any(k in low for k in ("kırıldı", "hasar başladı")):
+            elif any(k in low for k in ("kırıldı", "hasar başladı", "çözüldü")):
                 tag = "ok"
-            elif any(k in low for k in ("seçildi", "görüldü", "hedef")):
+            elif any(k in low for k in ("seçildi", "görüldü", "hedef", "bot kontrol algılandı")):
                 tag = "warn"
-            elif any(k in low for k in ("başlatıldı", "başladı", "yürünüyor", "yürüme")):
+            elif any(k in low for k in ("başlatıldı", "başladı", "yürünüyor", "yürüme", "tıklanıyor", "sürükleniyor", "çevriliyor", "tuşlara basılıyor")):
                 tag = "info"
             else:
                 tag = "dim"
@@ -1110,6 +1731,73 @@ class AppGUI:
                 bg=SEG_IDLE_HOV if entering else SEG_IDLE_BG,
                 fg=TEXT_PRIMARY if entering else TEXT_MUTED,
             )
+
+    @staticmethod
+    def _fmt_num(val: float) -> str:
+        f = float(val)
+        return str(int(round(f))) if abs(f - round(f)) < 1e-6 else f"{f:g}"
+
+    def _make_num_entry(self, parent: tk.Widget, var: tk.StringVar, width: int = 4) -> tk.Entry:
+        ent = tk.Entry(
+            parent,
+            textvariable=var,
+            width=width,
+            bg=SEG_TRACK_BG,
+            fg=TEXT_PRIMARY,
+            insertbackground=TEXT_PRIMARY,
+            disabledbackground=BG_INSET,
+            disabledforeground=TEXT_MUTED,
+            font=(self._mono_font, 8, "bold"),
+            justify=tk.CENTER,
+            relief=tk.FLAT,
+            bd=0,
+            highlightthickness=1,
+            highlightbackground=BORDER_FOCUS,
+            highlightcolor=ACCENT_START,
+        )
+        return ent
+
+    def _bind_num_entry(
+        self,
+        entry: tk.Entry,
+        var: tk.StringVar,
+        cfg_attr: str,
+        min_val: float,
+        max_val: float,
+        dbg_label: str = "",
+        unit: str = "",
+    ) -> None:
+        def _apply(normalize: bool) -> None:
+            raw = var.get().strip().replace(",", ".")
+            if not raw:
+                if normalize:
+                    var.set(self._fmt_num(float(getattr(self.config, cfg_attr, min_val))))
+                return
+            try:
+                parsed = float(raw)
+            except ValueError:
+                if normalize:
+                    var.set(self._fmt_num(float(getattr(self.config, cfg_attr, min_val))))
+                return
+            clamped = max(min_val, min(max_val, parsed))
+            prev = float(getattr(self.config, cfg_attr, clamped))
+            setattr(self.config, cfg_attr, clamped)
+            if hasattr(self, "engine") and self.engine is not None:
+                setattr(self.engine.config, cfg_attr, clamped)
+                if normalize and abs(clamped - prev) > 1e-3:
+                    label = dbg_label or cfg_attr
+                    self.engine._dbg(f"{label}: {self._fmt_num(clamped)}{unit}")
+            if normalize:
+                var.set(self._fmt_num(clamped))
+            if self._persist_config:
+                try:
+                    self.config.save()
+                except Exception:
+                    pass
+
+        entry.bind("<KeyRelease>", lambda _e: _apply(normalize=False))
+        entry.bind("<FocusOut>", lambda _e: _apply(normalize=True))
+        entry.bind("<Return>", lambda _e: (_apply(normalize=True), self.root.focus_set()))
 
     def _on_select_max_distance(self, dist_m: int) -> None:
         if dist_m not in ALLOWED_MAX_DISTANCES:
@@ -1474,6 +2162,8 @@ class AppGUI:
             return
         self._closed = True
         self._close_debugger()
+        self._upd_state = "idle"
+        self._close_updater()
         try:
             self.config.save()
         except Exception:

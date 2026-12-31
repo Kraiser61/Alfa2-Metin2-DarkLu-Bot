@@ -107,6 +107,7 @@ class BotEngine:
         self.guard = BotCheckGuard(config)
         self.input = InputController()
         self.guard.set_on_alarm(self.input.abort_event.set)
+        self.guard.set_event_logger(self._dbg)
         # QA otomatik çözümü sırasında basılı tuşları bırakabilsin
         try:
             self.guard.set_input_releaser(self.input.release_all)
@@ -459,9 +460,7 @@ class BotEngine:
         sx, sy = out_w / max(1, w), out_h / max(1, h)
         vis = cv2.resize(frame_bgr, (out_w, out_h), interpolation=cv2.INTER_LINEAR)
 
-        # Draw excluded HUD boundaries subtly
-        cv2.line(vis, (0, int(self.config.top_exclude_px * sy)), (out_w, int(self.config.top_exclude_px * sy)), (120, 120, 40), 1)
-        cv2.line(vis, (0, out_h - int(self.config.bottom_exclude_px * sy)), (out_w, out_h - int(self.config.bottom_exclude_px * sy)), (120, 120, 40), 1)
+        # Center deadzone circle (top/bottom horizontal exclude lines removed from preview)
         cv2.circle(vis, (out_w // 2, out_h // 2), max(4, int(self.config.center_deadzone_px * min(sx, sy))), (120, 120, 40), 1)
 
         max_d = float(getattr(self.config, "max_metin_distance_m", 20.0))
@@ -678,8 +677,24 @@ class BotEngine:
             self._abandoned_panel_ignore_until = time.time() + ignore_panel_sec
         self._farm_state = "SEARCHING"
 
+    def _close_target_panel(self, captured: CapturedFrame) -> bool:
+        """Click the far-right [X] icon on the open target HP panel so it doesn't confuse later steps."""
+        if self.guard.triggered or self.mode == "PAUSED_ALARM":
+            return False
+        if not self.config.use_hp_bar_detection:
+            return False
+        close_pos = self.hp_detector.get_close_button_pos(captured.bgr)
+        if close_pos is None:
+            return False
+        fx, fy = close_pos
+        sx, sy = captured.frame_to_screen(int(fx), int(fy))
+        self.input.left_click(sx, sy, captured.hwnd, jitter_px=1, clicks=1, fast=True)
+        self._dbg("Üst hedef paneli (X) kapatıldı")
+        time.sleep(0.08)
+        return True
+
     def _abandon_stalled_metin(self, captured: CapturedFrame, reason: str) -> None:
-        """Abandon an unkillable/unreachable Metin: stop -> 120° camera turn -> 4s uninterrupted walk -> SEARCHING."""
+        """Abandon an unkillable/unreachable Metin: stop -> close [X] -> turn -> walk -> SEARCHING."""
         hwnd = captured.hwnd
         if self._target_pos is not None:
             self.detector.add_blacklist_spot(*self._target_pos, duration_sec=35.0)
@@ -693,12 +708,19 @@ class BotEngine:
         # 1. Stop character cleanly
         self.input.hold_key("s", 0.16, hwnd)
 
-        # 2. Rotate camera exactly 120° (4 x 30° step duration, stays calibrated with cam_turn_step_sec)
-        step_dur = max(0.15, min(0.60, float(getattr(self.config, "cam_turn_step_sec", 0.32))))
-        self._rotate_camera(captured, duration=step_dur * 4.0)
+        # 2. Close the open top-center target HP panel by clicking its far-right [X] icon
+        self._close_target_panel(captured)
 
-        # 3. Walk forward uninterrupted for the FULL roam_walk_duration_sec (4.0s), then stop & reset for fresh scan
-        self._advance_across_map(captured)
+        # 3. Rotate camera by configured abandon angle (default 120° = 4 x 30° step duration)
+        step_dur = max(0.15, min(0.60, float(getattr(self.config, "cam_turn_step_sec", 0.32))))
+        turn_deg = max(0.0, min(360.0, float(getattr(self.config, "abandon_turn_angle_deg", 120.0))))
+        if turn_deg > 0.5:
+            self._rotate_camera(captured, duration=step_dur * (turn_deg / 30.0))
+
+        # 4. Walk forward uninterrupted for configured abandon walk duration (default 4.0s)
+        walk_sec = max(0.0, min(30.0, float(getattr(self.config, "abandon_walk_sec", 4.0))))
+        if walk_sec > 0.1:
+            self._advance_across_map(captured, duration_override=walk_sec)
 
         if self.mode == "PAUSED_ALARM" or self.guard.triggered:
             return
@@ -989,8 +1011,9 @@ class BotEngine:
                     else:
                         self._dbg(f"Hedef: {self._verdict_label(verdict)}")
                     if verdict == "NON_METIN":
-                        # Immediately drop confirmed monster target (e.g. Yeti, Kızgın Hastal. Mızrakçı) instead of wasting 12s!
+                        # Immediately drop confirmed monster target (e.g. Yeti, Kızgın Hastal. Mızrakçı) instead of wasting stall time!
                         self.input.hold_key("s", 0.14, hwnd)
+                        self._close_target_panel(captured)
                         if self._target_pos is not None:
                             self.detector.add_blacklist_spot(*self._target_pos, duration_sec=22.0)
                         self.navigator.add_world_blacklist(
@@ -1023,6 +1046,7 @@ class BotEngine:
                         logger.info("Contested Metin skipped (<95%% HP): %.1f%% (raw=%r)", shown_pct, raw_name)
                         self._dbg(f"Başkası kesiyor (%{shown_pct:.0f}), atlandı")
                         self.input.hold_key("s", 0.14, hwnd)
+                        self._close_target_panel(captured)
                         if self._target_pos is not None:
                             self.detector.add_blacklist_spot(*self._target_pos, duration_sec=35.0)
                         self.navigator.add_world_blacklist(
@@ -1246,11 +1270,14 @@ class BotEngine:
                 self._advance_across_map(captured)
             self._farm_state = "SEARCHING"
 
-    def _advance_across_map(self, captured: CapturedFrame) -> None:
-        """Walk forward for roam_walk_duration_sec (4.0s), escaping automatically if blocked by a wall."""
+    def _advance_across_map(self, captured: CapturedFrame, duration_override: Optional[float] = None) -> None:
+        """Walk forward for duration_override (or roam_walk_duration_sec), escaping automatically if blocked by a wall."""
         hwnd = captured.hwnd
         cx_screen, cy_screen = captured.width // 2, captured.height // 2
-        walk_sec = max(1.0, float(self.config.roam_walk_duration_sec))
+        if duration_override is not None:
+            walk_sec = max(0.1, min(30.0, float(duration_override)))
+        else:
+            walk_sec = max(1.0, float(self.config.roam_walk_duration_sec))
 
         if self.config.roam_move_mode == "w_key":
             step_dur = max(0.15, min(0.60, float(getattr(self.config, "cam_turn_step_sec", 0.32))))

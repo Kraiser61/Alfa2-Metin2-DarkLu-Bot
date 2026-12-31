@@ -1136,6 +1136,37 @@ class TargetPanelTracker:
         _, max_val, _, max_loc = cv2.minMaxLoc(res)
         return float(max_val), sx1 + int(max_loc[0]), sy1 + int(max_loc[1])
 
+    def get_close_button_pos(self, frame_bgr: Optional[np.ndarray] = None) -> Optional[tuple[int, int]]:
+        """Return frame-space (x, y) center of the [X] close icon on Alfa2's top-center target panel."""
+        # Measured on panel_ix.png (20x37) and real sample1.png: [X] center sits at (+36, +10) from template origin.
+        x_dx, x_dy = 36, 10
+        with self._lock:
+            if frame_bgr is not None and frame_bgr.size > 0:
+                h, w = frame_bgr.shape[:2]
+                if self._ix_tmpl_gray is None:
+                    return None
+                if self._locked_via_ix and self._ix_pos is not None:
+                    th_ix, tw_ix = self._ix_tmpl_gray.shape[:2]
+                    ox, oy = self._ix_pos
+                    sc, nx, ny = self._match_ix_anchor(
+                        frame_bgr, (ox - 42, oy - 6, ox + tw_ix + 42, oy + th_ix + 6)
+                    )
+                    if sc >= 0.52:
+                        self._ix_pos = (nx, ny)
+                        cx, cy = nx + x_dx, ny + x_dy
+                        if 0 <= cx < w and 0 <= cy < h:
+                            return cx, cy
+                sc, nx, ny = self._match_ix_anchor(frame_bgr)
+                if sc >= 0.60:
+                    self._ix_pos = (nx, ny)
+                    cx, cy = nx + x_dx, ny + x_dy
+                    if 0 <= cx < w and 0 <= cy < h:
+                        return cx, cy
+                return None
+            if self._locked_via_ix and self._ix_pos is not None:
+                return self._ix_pos[0] + x_dx, self._ix_pos[1] + x_dy
+            return None
+
     def _try_lock(self, frame_bgr: np.ndarray, ix_only: bool = False) -> Optional[tuple[int, int, int, int]]:
         h, w = frame_bgr.shape[:2]
         # Primary 2B: Pixel-exact [i][X] panel anchor (works identically at 100%, 25%, 1% HP — ~0.5 ms!)

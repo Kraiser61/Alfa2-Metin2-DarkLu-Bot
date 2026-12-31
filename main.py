@@ -1145,7 +1145,7 @@ def run_self_test() -> int:
 
         # 6) Truly stalled: after 12.1s, BOTH OCR (98.0%) AND bar (99.2%) stayed >= %97.0 -> stop(s), turn 120°, walk 4s!
         walk_called = []
-        eng_14w._advance_across_map = lambda _cap: walk_called.append(eng_14w.config.roam_walk_duration_sec)  # type: ignore[method-assign]
+        eng_14w._advance_across_map = lambda _cap, duration_override=None: walk_called.append(eng_14w.config.abandon_walk_sec if duration_override is None else duration_override)  # type: ignore[method-assign]
         eng_14w._target_pos = (960, 560)
         eng_14w._target_world_xy = (300, 400)
         eng_14w._hp_stall_start_ts = time.time() - 12.1

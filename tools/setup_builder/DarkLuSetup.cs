@@ -19,8 +19,8 @@ using System.Collections.Generic;
 [assembly: System.Reflection.AssemblyTitle("DarkLu Kurulum")]
 [assembly: System.Reflection.AssemblyDescription("Alfa2 Metin2 - DarkLu Bot Çevrimiçi Kurulum Aracı")]
 [assembly: System.Reflection.AssemblyProduct("Alfa2 Metin2 - DarkLu Bot")]
-[assembly: System.Reflection.AssemblyVersion("4.0.7.0")]
-[assembly: System.Reflection.AssemblyFileVersion("4.0.7.0")]
+[assembly: System.Reflection.AssemblyVersion("4.0.9.0")]
+[assembly: System.Reflection.AssemblyFileVersion("4.0.9.0")]
 
 namespace DarkLuSetup
 {

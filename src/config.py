@@ -106,6 +106,8 @@ class AppConfig:
     max_metin_distance_m: float = 20.0
     hp_stall_timeout_sec: float = 12.0
     hp_stall_min_drop_pct: float = 3.0
+    abandon_turn_angle_deg: float = 120.0
+    abandon_walk_sec: float = 4.0
     use_hp_bar_detection: bool = True
     skip_contested_stones: bool = True
     camera_rotate_mode: str = "q_e"  # "q_e" or "right_drag"
