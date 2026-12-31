@@ -1031,6 +1031,7 @@ class AppGUI:
             ("stones", "Metin"),
             ("vitals", "Kırılan"),
             ("bot_count", "Bot Sayacı"),
+            ("system", "Sistem"),
         ]
         self._dbg_titles: dict[str, str] = dict(dbg_rows)
         for r_i, (key, title) in enumerate(dbg_rows):
@@ -1997,7 +1998,7 @@ class AppGUI:
                 self.btn_farm_toggle.set_style("crimson", text="▶  Başlat (Num7)")
         if hasattr(self, "btn_watch"):
             if mode == "WATCH_ONLY":
-                self.btn_watch.set_style("amber", text="■  Durdur (Num9)")
+                self.btn_watch.set_style("amber", text="■  Önizlemeyi Kapat")
             else:
                 self.btn_watch.set_style("steel", text="◆  Önizleme (Num9)")
 

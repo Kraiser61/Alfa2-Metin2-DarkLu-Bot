@@ -43,6 +43,7 @@ class OCREngine:
             cls._instance = super().__new__(cls)
             cls._instance._engine = None
             cls._instance._kind = "none"
+            cls._instance._device = "none"
             cls._instance._init_engine()
         return cls._instance
 
@@ -81,26 +82,30 @@ class OCREngine:
                     eng = RapidOCR(params={"EngineConfig.onnxruntime.use_cuda": True})
                     self._engine = eng
                     self._kind = "rapidocr"
+                    self._device = "cuda"
                     logger.info("RapidOCR engine initialized (CUDA GPU)")
                     return
                 except Exception as cuda_exc:
                     logger.warning("RapidOCR CUDA başlatılamadı, CPU'ya düşülüyor: %s", cuda_exc)
             self._engine = RapidOCR()
             self._kind = "rapidocr"
+            self._device = "cpu"
             logger.info("RapidOCR engine initialized (CPU)")
             return
         except Exception as exc:  # ImportError veya model hatası
-            logger.warning("RapidOCR başlatılamadı: %s", exc)
+            logger.warning("RapidOCR başlatılamadı (Windows OCR yedeğine düşülüyor — konum tabanlı testler bozulabilir!): %s", exc)
 
         try:
             from src.bot_check_guard import WindowsOcrClient
             self._engine = WindowsOcrClient()
             self._kind = "winocr"
+            self._device = "winocr"
             logger.info("Windows OCR engine initialized as fallback")
         except Exception as exc:
             logger.warning("Ne RapidOCR ne de Windows OCR erişilemiyor: %s", exc)
             self._engine = None
             self._kind = "none"
+            self._device = "none"
 
     @classmethod
     def get_engine(cls, engine_name: str = "rapidocr", min_confidence: float = 0.5) -> "OCREngine":
@@ -109,6 +114,18 @@ class OCREngine:
     @property
     def available(self) -> bool:
         return self._engine is not None
+
+    @property
+    def kind(self) -> str:
+        return self._kind
+
+    @property
+    def device(self) -> str:
+        return self._device
+
+    @property
+    def using_cuda(self) -> bool:
+        return self._kind == "rapidocr" and self._device == "cuda"
 
     # ---- normalize giriş ----
 

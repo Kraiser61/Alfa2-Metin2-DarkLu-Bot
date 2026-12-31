@@ -1,9 +1,9 @@
 {
-    "version":  "4.1.0",
+    "version":  "4.1.1",
     "repo":  "Kraiser61/Alfa2-Metin2-DarkLu-Bot",
     "version_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/latest/download/version.json",
-    "zip_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/download/v4.1.0/darklu_patch_v4.1.0.zip",
-    "sha256":  "EE6AA8F35A3855419E7674B4BBDCF68CAF1FCABF2FF854CB750C374D27D3ADFD",
-    "deps_changed":  false,
-    "notes":  "Arayuz: Metin2 koyu kizil-altin yeni tasarim (girintili/pahli paneller, ice gomulen 3B butonlar, sag panel kontrol duzeni, Onizleme ismi, Alarm Sesi tiki ve Farkettim/Sustur butonu, yenilenen Debugger ve Guncelleme pencereleri). Performans: RapidOCR CUDA GPU hizlandirmasi (CPU yedekli), rozetsizken gereksiz Geri al OCR atlama, find_modal_box on eleme, TargetPanelTracker tek olcek onbellegi ve MinimapCoordReader satir onbellegi."
+    "zip_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/download/v4.1.1/darklu_patch_v4.1.1.zip",
+    "sha256":  "389B734BA09F84FECA3D0D18F1A95082E3315EAD9D95F5AF11B37A12829C1574",
+    "deps_changed":  true,
+    "notes":  "Arayuz: Onizleme aktifken buton artik \"Onizlemeyi Kapat\" gosteriyor (\"Durdur\" sadece sol Baslat/Durdur butonunda). QA: Cikarma (-) isareti icin ince cizgi koruma, iki sayi arasi \"-\" kurtarma ve tek sayilik eksik islemi reddetme (yanlis 6-\u003eTamam tiklamasi engellendi). Debugger: Sistem tani satiri (YOLO GPU/CPU, RapidOCR/WinOCR, DPI) ve RapidOCR eksik uyarisi; CPU yedeginde 95sn alarm suresi. Setup: rapidocr ve NVIDIA CUDA/torch dogrulamasi eklendi."
 }

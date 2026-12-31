@@ -442,6 +442,11 @@ def evaluate_tokens(tokens: list[_Token]) -> tuple[str, int | float | None, list
     if unary == "-":
         nums[0] = -nums[0]
 
+    # Tek sayılık veya operatörsüz eksik ifade geçersizdir (örn. '6 - 2' içindeki '-'
+    # ve '2' kaçarsa asla '6' diye tıklayıp testi yakma; taze kareyle yeniden dene!).
+    if len(nums) < 2 or len(ops) < 1:
+        return "", None, ["eksik ifade: işlem işareti ve ikinci sayı bulunamadı"]
+
     # * ve / önce
     reduced_nums: list[object] = [nums[0]]
     reduced_ops: list[str] = []
@@ -550,7 +555,7 @@ def _glyph_boxes_outlined(expr_bgr) -> list[tuple[int, int, int, int, "np.ndarra
         else:
             merged_x.append((a, b))
 
-    min_w = max(6, int(round(8 * scale)))
+    min_w = max(5, int(round(6 * scale)))
     max_w = max(50, int(round(68 * scale)))
     min_h = max(9, int(round(12 * scale)))
     out: list[tuple[int, int, int, int, "np.ndarray"]] = []
@@ -559,10 +564,10 @@ def _glyph_boxes_outlined(expr_bgr) -> list[tuple[int, int, int, int, "np.ndarra
             continue
         sub_dark = dark_near_col[:, rx0:rx1]
         sub_col = col_near_dark[:, rx0:rx1]
-        if int(sub_dark.sum()) < 20:
+        if int(sub_dark.sum()) < 8:
             continue
         ys, xs = np.where(sub_dark | sub_col)
-        if len(xs) < 20:
+        if len(xs) < 8:
             continue
         cy0, cy1 = int(ys.min()), int(ys.max()) + 1
         cx0, cx1 = max(0, rx0 + int(xs.min())), min(w, rx0 + int(xs.max()) + 1)
@@ -575,7 +580,7 @@ def _glyph_boxes_outlined(expr_bgr) -> list[tuple[int, int, int, int, "np.ndarra
                        np.ones((5, 5), np.uint8)) > 0
         )
         h_vals = patch_h[pure] if pure.any() else patch_h[patch_col]
-        if h_vals.size < 10:
+        if h_vals.size < 6:
             continue
         hist, _ = np.histogram(h_vals, bins=36, range=(0, 180))
         peak_h = float(np.argmax(hist) * 5 + 2.5)
@@ -585,13 +590,13 @@ def _glyph_boxes_outlined(expr_bgr) -> list[tuple[int, int, int, int, "np.ndarra
         )
         gm = ((dh <= 16.0) & (patch_s > 75) & (patch_v > 95)).astype(np.uint8) * 255
         gys, gxs = np.where(gm > 0)
-        if len(gxs) < 18:
+        if len(gxs) < 8:
             continue
         tx0, ty0 = int(gxs.min()), int(gys.min())
         tx1, ty1 = int(gxs.max()) + 1, int(gys.max()) + 1
         bw_g, bh_g = tx1 - tx0, ty1 - ty0
-        # Minik nokta/dalga artıklarını ele (düz '-' çubuğunu koru)
-        if bh_g < min_h and not (bw_g >= min_w and bw_g / max(1, bh_g) >= 1.4):
+        is_dash = bw_g >= min_w and bh_g <= max(12, int(round(14 * scale))) and (bw_g / max(1, bh_g)) >= 1.30
+        if not is_dash and (int(sub_dark.sum()) < 20 or len(xs) < 20 or len(gxs) < 18 or bh_g < min_h):
             continue
         out.append((cx0 + tx0, cy0 + ty0, bw_g, bh_g, gm[ty0:ty1, tx0:tx1]))
     out.sort(key=lambda t: t[0])
@@ -720,14 +725,14 @@ def _classify_math_glyph(bgr, box, mask_crop, engine) -> tuple[str, str, float]:
         prev = bool(v)
 
     # Uzun yatay ve ince: '-' veya '='
-    if aspect >= 1.8 and h <= max(14, int(w * 0.65)):
+    if aspect >= 1.6 and h <= max(15, int(w * 0.70)):
         if runs >= 2:
             return "=", "eq", 0.9
         return "-", "op", 0.9
 
-    # küçük yatay çubuk ('-' işareti bu testte 9x6 gibi küçük olabilir)
-    if aspect >= 1.2 and h <= 10 and runs == 1:
-        return "-", "op", 0.85
+    # küçük/orta yatay çubuk ('-' işareti dalgalı zeminde 9x6..14x11 px olabilir)
+    if aspect >= 1.18 and h <= 12 and runs == 1:
+        return "-", "op", 0.86
 
     # '=' ayırma: iki ayrı yatay bant
     if aspect >= 1.5 and runs >= 2:
@@ -865,6 +870,71 @@ def find_keypad_in_modal(modal_bgr, engine) -> dict[str, tuple[int, int]]:
 # Ana çözücü
 # --------------------------------------------------------------------------
 
+def _recover_minus_between_numbers(expr_bgr, ey0: int, tokens: list[_Token]) -> list[_Token]:
+    """İki sayı arasında operatör kaçtıysa yalnızca aradaki dar boşlukta ince '-' çubuğu arar."""
+    import cv2
+    import numpy as np
+
+    before_eq = _tokens_before_eq(tokens)
+    if any(t.kind == "op" for t in before_eq):
+        return tokens
+    nums = [t for t in before_eq if t.kind == "number"]
+    if len(nums) < 2:
+        return tokens
+
+    h, w = expr_bgr.shape[:2]
+    scale = max(0.5, float(w) / 316.0)
+    min_gap = max(10, int(round(12 * scale)))
+    hsv = cv2.cvtColor(expr_bgr, cv2.COLOR_BGR2HSV)
+    H, S, V = hsv[..., 0], hsv[..., 1], hsv[..., 2]
+    bg_v = float(np.median(V))
+    dark_thr = max(25.0, min(42.0, bg_v - 12.0))
+    dark = (V < dark_thr)
+
+    recovered: list[_Token] = []
+    for left, right in zip(nums, nums[1:]):
+        gx0 = left.box[2] + 2
+        gx1 = right.box[0] - 2
+        if (gx1 - gx0) < min_gap:
+            continue
+        gy0 = max(0, min(left.box[1], right.box[1]) - ey0)
+        gy1 = min(h, max(left.box[3], right.box[3]) - ey0)
+        if (gy1 - gy0) < 8:
+            continue
+        p_s = S[gy0:gy1, gx0:gx1]
+        p_v = V[gy0:gy1, gx0:gx1]
+        p_d = dark[gy0:gy1, gx0:gx1]
+        col = ((p_s > 80) & (p_v > 100)).astype(np.uint8) * 255
+        if int((col > 0).sum()) < 8:
+            continue
+        near_d = cv2.dilate((p_d.astype(np.uint8) * 255), np.ones((5, 5), np.uint8)) > 0
+        cand = ((col > 0) & near_d).astype(np.uint8) * 255
+        n_cc, _lbl, stats, _c = cv2.connectedComponentsWithStats(cand, connectivity=8)
+        best = None
+        for idx in range(1, n_cc):
+            cx, cy, cw, ch, area = stats[idx]
+            if area < 8 or cw < max(5, int(round(6 * scale))) or ch > max(12, int(round(13 * scale))):
+                continue
+            if (cw / max(1.0, float(ch))) < 1.30:
+                continue
+            if best is None or area > best[4]:
+                best = (int(cx), int(cy), int(cw), int(ch), int(area))
+        if best is not None:
+            bx, by, bw, bh, _ = best
+            ax0, ay0 = gx0 + bx, ey0 + gy0 + by
+            recovered.append(_Token(
+                label="-",
+                kind="op",
+                x=ax0 + bw // 2,
+                y=ay0 + bh // 2,
+                box=(ax0, ay0, ax0 + bw, ay0 + bh),
+                confidence=0.72,
+            ))
+    if not recovered:
+        return tokens
+    return sorted(tokens + recovered, key=lambda t: t.x)
+
+
 def solve_math_expression(
     frame_bgr, engine, modal_box: tuple[int, int, int, int] | None = None
 ) -> MathSolveResult:
@@ -924,6 +994,9 @@ def solve_math_expression(
     for tok in tokens:
         if tok.kind == "op" and tok.label not in ("+", "-", "*", "/"):
             tok.label, tok.kind = "?", "question"
+
+    # İki sayı yakalandıysa ama aradaki ince '-' kaçtıysa dar boşlukta geri kazan
+    tokens = _recover_minus_between_numbers(expr_bgr, ey0, tokens)
 
     expr, value, notes = evaluate_tokens(tokens)
     # Alfa2 tuş takımında '-' tuşu yoktur; sonuç negatif çıktıysa ve tek operatör

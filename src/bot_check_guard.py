@@ -916,6 +916,19 @@ class BotCheckGuard:
     def _qa_type_label(cls, ttype: str) -> str:
         return cls._QA_TYPE_LABELS.get(str(ttype or "").strip().lower(), str(ttype or "Bilinmeyen"))
 
+    def qa_engine_summary(self) -> str:
+        """Non-blocking summary of currently loaded QA OCR engine (never forces cold init)."""
+        if not _qa_imports_ok:
+            return "QA Eksik"
+        inst = getattr(OCREngine, "_instance", None)
+        if inst is None:
+            return "OCR Beklemede"
+        if inst.kind == "rapidocr":
+            return "RapidOCR (GPU)" if inst.using_cuda else "RapidOCR (CPU)"
+        if inst.kind == "winocr":
+            return "WinOCR (RapidOCR Eksik!)"
+        return "OCR Yok"
+
     def _qa_find_dialog_box(self, frame_bgr: np.ndarray) -> Optional[tuple[int, int, int, int]]:
         """Tam karede soru penceresini (x, y, w, h) bulur (math_expr + satır profili)."""
         try:
@@ -1324,6 +1337,9 @@ class BotCheckGuard:
                 logger.warning("QA: OCR motoru kullanılamıyor; alarm yedeğine düşülüyor")
                 self._emit_qa_event("Bot kontrol: Yazı okuma motoru hazır değil, alarm veriliyor")
                 return "failed"
+            if getattr(engine, "kind", "") == "winocr":
+                logger.warning("QA: RapidOCR eksik — Windows OCR yedeği devrede (konum tabanlı testler sınırlı)")
+                self._emit_qa_event("Uyarı: RapidOCR eksik (kurulumu onarın), Windows OCR yedeği kullanılıyor")
 
             hwnd = self._target_hwnd
             if hwnd is not None and not self._qa_ensure_foreground(hwnd):
@@ -1351,6 +1367,9 @@ class BotCheckGuard:
             # ve çağıran alarmı çalar (oyunun 5 dk atma süresinden çok önce).
             max_attempts = max(1, int(getattr(qa_cfg, "solve_max_attempts", 12) or 12))
             alarm_after_sec = max(10.0, float(getattr(qa_cfg, "alarm_after_sec", 60.0) or 60.0))
+            if getattr(engine, "kind", "") == "rapidocr" and not getattr(engine, "using_cuda", False):
+                # CPU fallback is ~7-10x slower per OCR call; give enough time to retry without hitting 5min kick
+                alarm_after_sec = max(alarm_after_sec, 95.0)
             loop_started_ts = time.time()
             last_frame = frame_bgr
             self._qa_last_frame = frame_bgr

@@ -769,10 +769,11 @@ namespace DarkLuSetup
                 RunHidden(embPy, "-m venv \"" + venvDir + "\"", targetDir, ct);
             }
 
-            bool hasCorePkgs = (RunHiddenExitCode(venvPy, "-c \"import numpy, cv2, PIL, mss, onnxruntime\"", targetDir) == 0);
-            if (!hasCorePkgs)
+            bool hasNvidia = CheckHasNvidia();
+            bool hasCorePkgs = (RunHiddenExitCode(venvPy, "-c \"import numpy, cv2, PIL, mss, onnxruntime, rapidocr\"", targetDir) == 0);
+            bool hasCudaReady = !hasNvidia || (RunHiddenExitCode(venvPy, "-c \"import torch, onnxruntime as o; assert torch.cuda.is_available() and 'CUDAExecutionProvider' in o.get_available_providers()\"", targetDir) == 0);
+            if (!hasCorePkgs || !hasCudaReady)
             {
-                bool hasNvidia = CheckHasNvidia();
                 WriteReqFiles(targetDir);
 
                 if (hasNvidia)
