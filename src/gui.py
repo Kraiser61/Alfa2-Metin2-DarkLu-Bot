@@ -7,7 +7,7 @@ import queue
 import threading
 import tkinter as tk
 from tkinter import font as tkfont
-from tkinter import ttk
+from tkinter import messagebox, ttk
 from typing import Optional
 
 import cv2
@@ -989,12 +989,12 @@ class AppGUI:
             command=self._on_clear_debug,
             style="subtle",
             height=26,
-            width=72,
+            width=66,
             font=(self._ui_font, 8, "bold"),
             cut=5,
             parent_bg=BG_CARD,
             rivets=False,
-        ).pack(side=tk.RIGHT, padx=(6, 0))
+        ).pack(side=tk.RIGHT, padx=(5, 0))
 
         CraftButton(
             dbg_hdr,
@@ -1002,12 +1002,26 @@ class AppGUI:
             command=self._on_copy_debug,
             style="steel",
             height=26,
-            width=72,
+            width=66,
             font=(self._ui_font, 8, "bold"),
             cut=5,
             parent_bg=BG_CARD,
             rivets=False,
-        ).pack(side=tk.RIGHT)
+        ).pack(side=tk.RIGHT, padx=(5, 0))
+
+        self._btn_save_diag = CraftButton(
+            dbg_hdr,
+            text="Tanı Kaydet",
+            command=self._on_save_diagnostics,
+            style="crimson",
+            height=26,
+            width=88,
+            font=(self._ui_font, 8, "bold"),
+            cut=5,
+            parent_bg=BG_CARD,
+            rivets=False,
+        )
+        self._btn_save_diag.pack(side=tk.RIGHT)
 
         kv_card = tk.Frame(
             dbg_col,
@@ -1773,6 +1787,41 @@ class AppGUI:
             self.root.clipboard_append("\n".join(lines))
         except Exception:
             pass
+
+    def _on_save_diagnostics(self) -> None:
+        btn = getattr(self, "_btn_save_diag", None)
+        if btn is not None:
+            btn.set_style("subtle", text="Kaydediliyor...", state=tk.DISABLED)
+        target_hwnd = self.engine.target_hwnd
+
+        def _worker() -> None:
+            try:
+                from .diagnostics import save_diagnostics_to_desktop
+                out_path = save_diagnostics_to_desktop(target_hwnd=target_hwnd)
+                err = None
+            except Exception as exc:
+                out_path = None
+                err = str(exc)
+
+            def _done() -> None:
+                if btn is not None and btn.winfo_exists():
+                    btn.set_style("crimson", text="Tanı Kaydet", state=tk.NORMAL)
+                parent_win = self._dbg_win if (self._dbg_win is not None and self._dbg_win.winfo_exists()) else self.root
+                if err:
+                    messagebox.showerror("Tanı Kaydet", f"Tanı dosyası oluşturulamadı:\n{err}", parent=parent_win)
+                else:
+                    messagebox.showinfo(
+                        "Tanı Kaydet",
+                        f"Sistem ve GPU tanı raporu masaüstüne kaydedildi:\n\n{out_path}\n\nBu dosyayı gönderebilirsiniz.",
+                        parent=parent_win,
+                    )
+
+            try:
+                self.root.after(0, _done)
+            except Exception:
+                pass
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def _draw_idle_emblem(self, w: int, h: int) -> None:
         for oid in self._placeholder_emblem_ids:

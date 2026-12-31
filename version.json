@@ -1,9 +1,9 @@
 {
-    "version":  "4.1.2",
+    "version":  "4.1.3",
     "repo":  "Kraiser61/Alfa2-Metin2-DarkLu-Bot",
     "version_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/latest/download/version.json",
-    "zip_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/download/v4.1.2/darklu_patch_v4.1.2.zip",
-    "sha256":  "0CF042B27A338B77240137167E6DFCBF23F7A1AF66A4F19EF3EA5D080F8C86D4",
+    "zip_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/download/v4.1.3/darklu_patch_v4.1.3.zip",
+    "sha256":  "445127E308FA6216A54FB8DDC42A84CAD6989775F097B4828BBBA545FBC3028D",
     "deps_changed":  false,
-    "notes":  "Guncelleyici: Mevcut config.json ve maps dosyalari artik guncellemede ezilmeden korunuyor. Kaldirici: version.json, requirements-*.txt, README.md ve gecici kurulum/guncelleme klasorleri de temizlenerek DarkLu klasoru tam kaldiriliyor (yabanci dosyalar korunur). Kontrol: Baska pencereye tiklayinca bot artik durmuyor, oyuna donulunce otomatik devam ediyor (sadece Num8/Durdur ile durur). Setup: Canli kurulum gunlugu, ikili ilerleme cubugu (PyTorch CUDA ayri yuzde/MB/hiz), bilesen bazli kontrol, eski CPU onnxruntime cakisma temizligi, disk/VC++/tasinmis .venv kontrolleri."
+    "notes":  "Canli Debugger icerisine tek tikla sistem ve GPU tani raporu kaydeden \"Tani Kaydet\" butonu eklendi (masaustune DarkLu_Tani.txt kaydeder)."
 }
