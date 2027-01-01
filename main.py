@@ -1586,7 +1586,7 @@ def run_self_test() -> int:
 def main() -> int:
     enable_dpi_awareness()
     parser = argparse.ArgumentParser(description="Alfa2 / Metin2 Vision Asistanı")
-    parser.add_argument("--watch-only", action="store_true", help="Tıklama yapmadan doğrudan Sadece İzle test modunda başlat")
+    parser.add_argument("--watch-only", action="store_true", help="Tıklama yapmadan doğrudan Önizleme test modunda başlat")
     parser.add_argument("--self-test", action="store_true", help="Otomatik doğrulama testlerini çalıştır ve çık")
     args = parser.parse_args()
 

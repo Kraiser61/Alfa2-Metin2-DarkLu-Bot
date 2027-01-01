@@ -19,8 +19,8 @@ using System.Collections.Generic;
 [assembly: System.Reflection.AssemblyTitle("DarkLu Kurulum")]
 [assembly: System.Reflection.AssemblyDescription("Alfa2 Metin2 - DarkLu Bot Çevrimiçi Kurulum Aracı")]
 [assembly: System.Reflection.AssemblyProduct("Alfa2 Metin2 - DarkLu Bot")]
-[assembly: System.Reflection.AssemblyVersion("4.1.4.0")]
-[assembly: System.Reflection.AssemblyFileVersion("4.1.4.0")]
+[assembly: System.Reflection.AssemblyVersion("4.1.8.0")]
+[assembly: System.Reflection.AssemblyFileVersion("4.1.8.0")]
 
 namespace DarkLuSetup
 {
@@ -979,7 +979,7 @@ namespace DarkLuSetup
             if (manifest == null || !manifest.ContainsKey("zip_url"))
                 throw new Exception("Sürüm bilgisi alınamadı. İnternet bağlantınızı kontrol edin.");
 
-            string remoteVer = manifest.ContainsKey("version") ? Convert.ToString(manifest["version"]) : "4.1.2";
+            string remoteVer = manifest.ContainsKey("version") ? Convert.ToString(manifest["version"]) : "4.1.8";
             string patchUrl = Convert.ToString(manifest["zip_url"]);
             string expectedHash = manifest.ContainsKey("sha256") ? Convert.ToString(manifest["sha256"]).Trim().ToUpperInvariant() : "";
 

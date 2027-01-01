@@ -434,7 +434,7 @@ class BotEngine:
         with self._lock:
             self.mode = "WATCH_ONLY"
             self.sub_state = "Canlı İzleme (Tıklama Yok)"
-            self.status_text = "Sadece İzle Modu aktif — fare/klavyeye dokunulmaz."
+            self.status_text = "Önizleme modu aktif — fare/klavyeye dokunulmaz."
             self._dbg_last_ocr = "—"
             self._dbg_first_dmg_logged = False
             self._dbg_watch_panel_open = False
@@ -814,8 +814,8 @@ class BotEngine:
         if hold_sec > 0.0:
             self.input.hold_key("s", hold_sec, hwnd)
 
-    def _close_target_panel(self, captured: CapturedFrame) -> bool:
-        """Click the far-right [X] icon on the open target HP panel and verify it closed (max 2 clicks)."""
+    def _close_target_panel(self, captured: CapturedFrame, log_if_absent: bool = False) -> bool:
+        """Click the far-right [X] icon on the open target HP panel and verify it closed (max 3 solid clicks)."""
         if self.guard.triggered or self.mode == "PAUSED_ALARM":
             return False
         if not self.config.use_hp_bar_detection:
@@ -824,8 +824,9 @@ class BotEngine:
         hwnd = captured.hwnd
         cur = captured
         clicked_any = False
+        missed_reads = 0
 
-        for attempt in range(2):
+        for attempt in range(3):
             if hwnd is not None:
                 live = self.capture.capture(hwnd)
                 if live is not None:
@@ -835,32 +836,50 @@ class BotEngine:
                 if clicked_any:
                     self._dbg("Üst hedef paneli (X) kapatıldı")
                     return True
+                # Give one extra fresh frame if the first read briefly missed [i][X]
+                if missed_reads == 0 and hwnd is not None:
+                    missed_reads += 1
+                    time.sleep(0.14)
+                    continue
+                if log_if_absent:
+                    self._dbg("Üst hedef paneli (X) ekranda bulunamadı, devam ediliyor")
                 return False
             fx, fy = close_pos
             sx, sy = cur.frame_to_screen(int(fx), int(fy))
-            self.input.left_click(sx, sy, hwnd, jitter_px=1, clicks=1, fast=True)
+            # Solid click (no jitter, normal press duration) so WebGL UI never swallows the close click
+            self.input.left_click(sx, sy, hwnd, jitter_px=0, clicks=1, fast=False)
             clicked_any = True
-            time.sleep(0.10)
+            time.sleep(0.25)
             if hwnd is None:
                 self._dbg("Üst hedef paneli (X) kapatıldı")
                 return True
             verify = self.capture.capture(hwnd)
             if verify is None or self.hp_detector.get_close_button_pos(verify.bgr) is None:
-                self._dbg("Üst hedef paneli (X) kapatıldı" if attempt == 0 else "Üst hedef paneli (X) kapatıldı (2. tık)")
+                msg = (
+                    "Üst hedef paneli (X) kapatıldı"
+                    if attempt == 0
+                    else f"Üst hedef paneli (X) kapatıldı ({attempt + 1}. tık)"
+                )
+                self._dbg(msg)
                 return True
             cur = verify
 
-        self._dbg("Üst hedef paneli (X) kapatılamadı, devam ediliyor")
+        self._dbg("Üst hedef paneli (X) 3 denemede kapatılamadı, devam ediliyor")
         return clicked_any
 
-    def _stop_and_close_target(self, captured: CapturedFrame, hold_sec: float = 0.20) -> bool:
+    def _stop_and_close_target(
+        self,
+        captured: CapturedFrame,
+        hold_sec: float = 0.20,
+        log_if_absent: bool = False,
+    ) -> bool:
         """Stop walking FIRST (ground click at character + brake), settle briefly, then close the top target HP bar via [X]."""
         self._stop_character(captured, hold_sec=hold_sec)
-        time.sleep(0.06)
-        return self._close_target_panel(captured)
+        time.sleep(0.08)
+        return self._close_target_panel(captured, log_if_absent=log_if_absent)
 
     def _abandon_stalled_metin(self, captured: CapturedFrame, reason: str) -> None:
-        """Abandon an unkillable/unreachable Metin: stop -> close [X] -> turn -> walk -> SEARCHING."""
+        """Abandon an unkillable/unreachable Metin: stop -> close [X] -> turn -> walk -> retry [X] if still open."""
         if self._target_pos is not None:
             self.detector.add_blacklist_spot(*self._target_pos, duration_sec=35.0)
         self.navigator.add_world_blacklist(
@@ -873,19 +892,26 @@ class BotEngine:
         self.sub_state = "Metin bırakıldı, yeni yere gidiliyor"
 
         # 1. Stop character cleanly FIRST, then close the open top-center target HP panel via [X]
-        self._stop_and_close_target(captured, hold_sec=0.25)
+        self._stop_and_close_target(captured, hold_sec=0.25, log_if_absent=True)
 
         # 2. Rotate camera by configured abandon angle (default 120° = 4 x 30° step duration)
         step_dur = max(0.15, min(0.60, float(getattr(self.config, "cam_turn_step_sec", 0.32))))
         if turn_deg > 0.5:
             self._rotate_camera(captured, duration=step_dur * (turn_deg / 30.0))
 
-        # 4. Walk forward uninterrupted for configured abandon walk duration (default 4.0s)
+        # 3. Walk forward uninterrupted for configured abandon walk duration (default 4.0s)
         if walk_sec > 0.1:
             self._advance_across_map(captured, duration_override=walk_sec)
 
         if self.mode == "PAUSED_ALARM" or self.guard.triggered:
             return
+        # 4. Final safety check: if the old [i][X] panel is STILL open after maneuvering, close it once more
+        hwnd = captured.hwnd
+        if self.config.use_hp_bar_detection and hwnd is not None:
+            post_cap = self.capture.capture(hwnd)
+            if post_cap is not None and self.hp_detector.get_close_button_pos(post_cap.bgr) is not None:
+                self._dbg("Bırakılan metinin üst HP paneli hâlâ açıktı -> tekrar X ile kapatılıyor")
+                self._close_target_panel(post_cap)
         self._reset_after_stone_cleared(ignore_panel_sec=6.0)
         self.sub_state = "Metin aranıyor"
 
@@ -1418,6 +1444,12 @@ class BotEngine:
                             self._target_world_xy, self._target_est, duration_sec=20.0, radius_world=8.0
                         )
                         self._dbg(f"Boşa tıklandı: {elapsed:.1f} sn içinde üstte HP paneli açılmadı -> bu nokta kara listeye alındı, yeniden aranıyor")
+                        # If a delayed [i][X] target panel opened right as we gave up, stop & close it cleanly
+                        if self.config.use_hp_bar_detection:
+                            late_cap = self.capture.capture(hwnd) if hwnd is not None else captured
+                            if late_cap is not None and self.hp_detector.get_close_button_pos(late_cap.bgr) is not None:
+                                self._dbg("Gecikmeli açılan üst hedef paneli görüldü -> durdurulup X ile kapatılıyor")
+                                self._stop_and_close_target(late_cap, hold_sec=0.20)
                         self._reset_after_stone_cleared()
                         self.sub_state = "Boşa tıklandı, yeniden aranıyor"
                         return

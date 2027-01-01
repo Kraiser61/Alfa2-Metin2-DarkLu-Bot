@@ -1,9 +1,9 @@
 {
-    "version":  "4.1.7",
+    "version":  "4.1.8",
     "repo":  "Kraiser61/Alfa2-Metin2-DarkLu-Bot",
     "version_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/latest/download/version.json",
-    "zip_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/download/v4.1.7/darklu_patch_v4.1.7.zip",
-    "sha256":  "05A4314AD0A95A3234E930A37984EC59ABC3C095547A01B672E32FB708AB1DFB",
+    "zip_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/download/v4.1.8/darklu_patch_v4.1.8.zip",
+    "sha256":  "B2ED2377335F01574BEE8D4AEE5531E1257823AE069463D9FECF7F702DFF42A2",
     "deps_changed":  true,
-    "notes":  "DPI %125 HP bar olcumu (coklu satir ortanca), tek-olcek onbellek guvenligi, sahte non-iX kilidi engeli ve TargetHpPctReader DPI %125 iyilestirmesi yapildi. Canli Debugger olay ve bot gunlukleri son 3 saat ve 200 satira cikarildi, mesajlar sadelestirildi ve Tani Kaydet raporuna eklendi. onnxruntime-gpu==1.24.4 (CUDA 12) duzeltmesi korunur."
+    "notes":  "Ust hedef paneli [X] kapatma guclendirildi (fast=False, jitter_px=0, 0.25sn bekleme, 3 deneme, bulunamazsa log). Bosa tiklandi (no_panel_timeout) yoluna ve terk manevrasi sonrasina [X] kapatma guvenlik kontrolu eklendi. Onizleme metinleri, README.md, DarkLu_Setup.exe (4.1.8.0) ve runtime-v1 paketi guncellendi. onnxruntime-gpu==1.24.4 (CUDA 12) duzeltmesi korunur."
 }
