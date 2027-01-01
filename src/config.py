@@ -103,6 +103,7 @@ class AppConfig:
     attack_duration_sec: float = 16.0
     roam_walk_duration_sec: float = 4.0
     cam_turn_step_sec: float = 0.32  # 12 steps x 0.32s (~3.84s) for slow, clear 360° camera sweep
+    cam_turn_angle_deg: float = 30.0  # Angle per scan rotation step (360 / angle = steps)
     max_metin_distance_m: float = 20.0
     hp_stall_timeout_sec: float = 12.0
     hp_stall_min_drop_pct: float = 3.0

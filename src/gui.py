@@ -151,6 +151,10 @@ class AppGUI:
         self._last_rendered_dbg_events: list[str] = []
         self._last_rendered_dbg_bot_events: list[str] = []
         self._dbg_win: Optional[tk.Toplevel] = None
+        self._about_win: Optional[tk.Toplevel] = None
+        self._win_popup: Optional[tk.Toplevel] = None
+        self._win_selected_idx: int = -1
+        self._win_labels: list[str] = []
         self._dbg_vars: dict[str, tk.StringVar] = {}
         self.dbg_text: Optional[tk.Text] = None
         self.dbg_bot_text: Optional[tk.Text] = None
@@ -314,7 +318,21 @@ class AppGUI:
             pady=2,
             highlightthickness=1,
             highlightbackground=BORDER_GOLD_DIM,
-        ).pack(side=tk.RIGHT, padx=(0, 2))
+        ).pack(side=tk.RIGHT, padx=(6, 2))
+
+        self.btn_about = CraftButton(
+            top_bar,
+            text="Hakkında",
+            command=self._open_about,
+            style="subtle",
+            height=22,
+            width=72,
+            font=(self._ui_font, 8, "bold"),
+            cut=5,
+            parent_bg=BG_APP,
+            rivets=False,
+        )
+        self.btn_about.pack(side=tk.RIGHT, padx=(0, 2))
 
         make_ornate_divider(
             outer, bg=BG_APP, line_color="#3E1E24", gem_color=BORDER_GOLD, height=8
@@ -470,7 +488,7 @@ class AppGUI:
         metrics = [
             ("DURUM", self._t_state_var, TEXT_PRIMARY),
             ("SÜRE", self._t_elapsed_var, TEXT_SECONDARY),
-            ("KIRILAN TAŞ", self._t_stones_var, "#6EE7B7"),
+            ("KIRILAN TAŞ", self._t_stones_var, TEXT_PRIMARY),
             ("KONUM", self._t_coord_var, TEXT_GOLD),
             ("FPS", self._t_fps_var, TEXT_SECONDARY),
         ]
@@ -528,16 +546,54 @@ class AppGUI:
         win_row = tk.Frame(win_panel.body, bg=BG_CARD)
         win_row.pack(fill=tk.X)
 
-        self.window_var = tk.StringVar(value="")
-        self.win_combo = ttk.Combobox(
+        self.window_var = tk.StringVar(value="Oyun penceresi seçin...")
+        self.win_pick_frame = tk.Frame(
             win_row,
-            textvariable=self.window_var,
-            state="readonly",
-            style="App.TCombobox",
-            font=(self._ui_font, 9),
+            bg=BG_INSET,
+            highlightthickness=1,
+            highlightbackground=BORDER_IRON,
+            cursor="hand2",
         )
-        self.win_combo.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 7))
-        self.win_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_window_selected())
+        self.win_pick_frame.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 7))
+        self.win_pick_label = tk.Label(
+            self.win_pick_frame,
+            textvariable=self.window_var,
+            bg=BG_INSET,
+            fg=TEXT_PRIMARY,
+            font=(self._ui_font, 9),
+            anchor="w",
+            padx=9,
+            pady=5,
+            cursor="hand2",
+        )
+        self.win_pick_label.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self.win_pick_arrow = tk.Label(
+            self.win_pick_frame,
+            text="▾",
+            bg=BG_CONTROL,
+            fg=TEXT_GOLD,
+            font=(self._ui_font, 9, "bold"),
+            padx=8,
+            pady=5,
+            cursor="hand2",
+        )
+        self.win_pick_arrow.pack(side=tk.RIGHT, fill=tk.Y)
+        for _w in (self.win_pick_frame, self.win_pick_label, self.win_pick_arrow):
+            _w.bind("<Button-1>", lambda _e: self._toggle_window_popup())
+            _w.bind(
+                "<Enter>",
+                lambda _e: (
+                    self.win_pick_frame.configure(highlightbackground=BORDER_GOLD_DIM),
+                    self.win_pick_arrow.configure(bg=BG_CONTROL_HOV, fg=BORDER_GOLD_HI),
+                ),
+            )
+            _w.bind(
+                "<Leave>",
+                lambda _e: (
+                    self.win_pick_frame.configure(highlightbackground=BORDER_IRON),
+                    self.win_pick_arrow.configure(bg=BG_CONTROL, fg=TEXT_GOLD),
+                ),
+            )
 
         self.btn_refresh = CraftButton(
             win_row,
@@ -656,10 +712,10 @@ class AppGUI:
 
         tk.Frame(rules_box, bg=BORDER_SUBTLE, height=1).grid(row=3, column=0, columnspan=2, sticky="ew", pady=4)
 
-        # Row 4: Editable Takılma Kuralı
+        # Row 4: Editable Vazgeçme (HP stall timeout)
         tk.Label(
             rules_box,
-            text="Takılma Kuralı",
+            text="Vazgeçme",
             bg=BG_INSET,
             fg=TEXT_MUTED,
             font=(self._ui_font, 8),
@@ -673,7 +729,7 @@ class AppGUI:
         self.ent_stall_sec = self._make_num_entry(stall_wrap, self._stall_sec_var, width=4)
         self.ent_stall_sec.pack(side=tk.LEFT)
         self._bind_num_entry(
-            self.ent_stall_sec, self._stall_sec_var, "hp_stall_timeout_sec", 1.0, 120.0, "Takılma süresi", " sn"
+            self.ent_stall_sec, self._stall_sec_var, "hp_stall_timeout_sec", 1.0, 120.0, "Vazgeçme süresi", " sn"
         )
         tk.Label(
             stall_wrap,
@@ -742,31 +798,53 @@ class AppGUI:
             font=(self._mono_font, 8),
         ).pack(side=tk.LEFT)
 
-        # Static concise rules
-        static_rules = [
-            ("Tarama Turu", "12 × 30° + 4 sn"),
-            ("Dolu Metin", "< %95 HP atla"),
-        ]
-        for idx, (rk, rv) in enumerate(static_rules, start=4):
-            tk.Frame(rules_box, bg=BORDER_SUBTLE, height=1).grid(
-                row=idx * 2 - 1, column=0, columnspan=2, sticky="ew", pady=4
-            )
-            tk.Label(
-                rules_box,
-                text=rk,
-                bg=BG_INSET,
-                fg=TEXT_MUTED,
-                font=(self._ui_font, 8),
-                anchor="w",
-            ).grid(row=idx * 2, column=0, sticky="w", pady=1)
-            tk.Label(
-                rules_box,
-                text=rv,
-                bg=BG_INSET,
-                fg=TEXT_PRIMARY,
-                font=(self._mono_font, 8),
-                anchor="e",
-            ).grid(row=idx * 2, column=1, sticky="e", pady=1)
+        # Row 8: Editable Metin Taraması (angle configurable by user; steps = round(360 / angle))
+        tk.Frame(rules_box, bg=BORDER_SUBTLE, height=1).grid(
+            row=7, column=0, columnspan=2, sticky="ew", pady=4
+        )
+        tk.Label(
+            rules_box,
+            text="Metin Taraması",
+            bg=BG_INSET,
+            fg=TEXT_MUTED,
+            font=(self._ui_font, 8),
+            anchor="w",
+        ).grid(row=8, column=0, sticky="w", pady=2)
+
+        scan_wrap = tk.Frame(rules_box, bg=BG_INSET)
+        scan_wrap.grid(row=8, column=1, sticky="e", pady=2)
+
+        init_scan_deg = max(10.0, min(180.0, float(getattr(self.config, "cam_turn_angle_deg", 30.0))))
+        self._scan_steps_var = tk.StringVar(value=f"{max(1, int(round(360.0 / init_scan_deg)))} × ")
+        tk.Label(
+            scan_wrap,
+            textvariable=self._scan_steps_var,
+            bg=BG_INSET,
+            fg=TEXT_SECONDARY,
+            font=(self._mono_font, 8),
+        ).pack(side=tk.LEFT)
+
+        self._scan_deg_var = tk.StringVar(value=self._fmt_num(init_scan_deg))
+        self.ent_scan_deg = self._make_num_entry(scan_wrap, self._scan_deg_var, width=4)
+        self.ent_scan_deg.pack(side=tk.LEFT)
+        self._bind_num_entry(
+            self.ent_scan_deg,
+            self._scan_deg_var,
+            "cam_turn_angle_deg",
+            10.0,
+            180.0,
+            "Tarama açısı",
+            "°",
+            on_change=self._update_scan_steps_label,
+        )
+        walk_lbl = self._fmt_num(float(getattr(self.config, "roam_walk_duration_sec", 4.0)))
+        tk.Label(
+            scan_wrap,
+            text=f"° + {walk_lbl} sn",
+            bg=BG_INSET,
+            fg=TEXT_SECONDARY,
+            font=(self._mono_font, 8),
+        ).pack(side=tk.LEFT)
 
         # ---- Card 3: Kontrol & Butonlar (Mod seçeneklerinin hemen altında, sağ panele uygun kompakt boyutlarda) ----
         ctrl_panel = NotchedPanel(
@@ -816,9 +894,12 @@ class AppGUI:
 
         make_ornate_divider(ctrl_panel.body, bg=BG_CARD, height=11).pack(fill=tk.X, pady=(6, 5))
 
-        # Alarm Row: [✓] Alarm Sesi checkbox + Sustur (Num4) "Farkettim" button + Test
+        # Alarm Row: balanced 3-column grid so checkbox, Sustur and Test sit cleanly aligned
         alarm_row = tk.Frame(ctrl_panel.body, bg=BG_CARD)
         alarm_row.pack(fill=tk.X)
+        alarm_row.columnconfigure(0, weight=0)
+        alarm_row.columnconfigure(1, weight=1)
+        alarm_row.columnconfigure(2, weight=0)
 
         self.chk_alarm_sound = CraftCheckbox(
             alarm_row,
@@ -828,21 +909,7 @@ class AppGUI:
             font=(self._ui_font, 8, "bold"),
             parent_bg=BG_CARD,
         )
-        self.chk_alarm_sound.pack(side=tk.LEFT, pady=2)
-
-        self.btn_alarm_test = CraftButton(
-            alarm_row,
-            text="Test",
-            command=self._on_test_alarm,
-            style="subtle",
-            height=29,
-            width=46,
-            font=(self._ui_font, 8, "bold"),
-            cut=5,
-            parent_bg=BG_CARD,
-            rivets=False,
-        )
-        self.btn_alarm_test.pack(side=tk.RIGHT, padx=(5, 0))
+        self.chk_alarm_sound.grid(row=0, column=0, sticky="w", padx=(0, 8), pady=2)
 
         self.btn_alarm_mute = CraftButton(
             alarm_row,
@@ -850,17 +917,30 @@ class AppGUI:
             command=self._on_silence_alarm,
             style="subtle",
             height=29,
-            width=126,
             font=(self._ui_font, 8, "bold"),
             cut=6,
             parent_bg=BG_CARD,
             rivets=False,
         )
-        self.btn_alarm_mute.pack(side=tk.RIGHT)
+        self.btn_alarm_mute.grid(row=0, column=1, sticky="ew", padx=(0, 6))
+
+        self.btn_alarm_test = CraftButton(
+            alarm_row,
+            text="Test",
+            command=self._on_test_alarm,
+            style="subtle",
+            height=29,
+            width=52,
+            font=(self._ui_font, 8, "bold"),
+            cut=5,
+            parent_bg=BG_CARD,
+            rivets=False,
+        )
+        self.btn_alarm_test.grid(row=0, column=2, sticky="e")
 
         make_ornate_divider(ctrl_panel.body, bg=BG_CARD, height=11).pack(fill=tk.X, pady=(6, 5))
 
-        # Utility Buttons Row: Canlı Debugger & Güncelle
+        # Utility Buttons Row: Debugger & Güncelle
         tool_row = tk.Frame(ctrl_panel.body, bg=BG_CARD)
         tool_row.pack(fill=tk.X)
         tool_row.columnconfigure(0, weight=3)
@@ -868,7 +948,7 @@ class AppGUI:
 
         self.btn_debugger = CraftButton(
             tool_row,
-            text="Canlı Debugger",
+            text="Debugger",
             command=self._open_debugger,
             style="steel",
             height=30,
@@ -908,7 +988,7 @@ class AppGUI:
             ("Num7", "Başlat"),
             ("Num8", "Durdur"),
             ("Num9", "Önizleme"),
-            ("Num4", "Sustur"),
+            ("Num4", "Alarmı Sustur"),
         ]
         for i, (key_txt, desc_txt) in enumerate(hotkeys):
             r_i, c_i = divmod(i, 2)
@@ -976,7 +1056,7 @@ class AppGUI:
         dbg_hdr.pack(fill=tk.X, pady=(0, 9))
         tk.Label(
             dbg_hdr,
-            text="CANLI DEBUGGER",
+            text="DEBUGGER",
             bg=BG_CARD,
             fg=TEXT_GOLD,
             font=(self._display_font, 10, "bold"),
@@ -1988,18 +2068,25 @@ class AppGUI:
         max_val: float,
         dbg_label: str = "",
         unit: str = "",
+        on_change=None,
     ) -> None:
         def _apply(normalize: bool) -> None:
             raw = var.get().strip().replace(",", ".")
             if not raw:
                 if normalize:
-                    var.set(self._fmt_num(float(getattr(self.config, cfg_attr, min_val))))
+                    cur = float(getattr(self.config, cfg_attr, min_val))
+                    var.set(self._fmt_num(cur))
+                    if on_change is not None:
+                        on_change(cur)
                 return
             try:
                 parsed = float(raw)
             except ValueError:
                 if normalize:
-                    var.set(self._fmt_num(float(getattr(self.config, cfg_attr, min_val))))
+                    cur = float(getattr(self.config, cfg_attr, min_val))
+                    var.set(self._fmt_num(cur))
+                    if on_change is not None:
+                        on_change(cur)
                 return
             clamped = max(min_val, min(max_val, parsed))
             prev = float(getattr(self.config, cfg_attr, clamped))
@@ -2009,6 +2096,8 @@ class AppGUI:
                 if normalize and abs(clamped - prev) > 1e-3:
                     label = dbg_label or cfg_attr
                     self.engine._dbg(f"{label}: {self._fmt_num(clamped)}{unit}")
+            if on_change is not None:
+                on_change(clamped)
             if normalize:
                 var.set(self._fmt_num(clamped))
             if self._persist_config:
@@ -2020,6 +2109,214 @@ class AppGUI:
         entry.bind("<KeyRelease>", lambda _e: _apply(normalize=False))
         entry.bind("<FocusOut>", lambda _e: _apply(normalize=True))
         entry.bind("<Return>", lambda _e: (_apply(normalize=True), self.root.focus_set()))
+
+    def _update_scan_steps_label(self, angle_deg: float) -> None:
+        if hasattr(self, "_scan_steps_var"):
+            deg = max(10.0, min(180.0, float(angle_deg)))
+            self._scan_steps_var.set(f"{max(1, int(round(360.0 / deg)))} × ")
+
+    def _open_about(self) -> None:
+        """Open a clean, theme-matched Hakkında window explaining every UI control in simple Turkish."""
+        if self._about_win is not None and self._about_win.winfo_exists():
+            try:
+                self._about_win.deiconify()
+                self._about_win.lift()
+                self._about_win.focus_force()
+            except Exception:
+                pass
+            return
+
+        win = tk.Toplevel(self.root)
+        win.title("DarkLu — Hakkında")
+        win.geometry("500x610")
+        win.minsize(430, 480)
+        win.configure(bg=BG_APP)
+        win.protocol("WM_DELETE_WINDOW", self._close_about)
+        _apply_win11_dark_titlebar(win)
+        self._about_win = win
+
+        panel = NotchedPanel(
+            win, parent_bg=BG_APP, notch_cut=10, pad_x=14, pad_y=12, ornate_corners=True
+        )
+        panel.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        col = panel.body
+
+        hdr = tk.Frame(col, bg=BG_CARD)
+        hdr.pack(fill=tk.X, pady=(0, 8))
+        tk.Label(
+            hdr,
+            text=f"DARKLU  v{load_local_manifest().version}  —  KULLANIM REHBERİ",
+            bg=BG_CARD,
+            fg=TEXT_GOLD,
+            font=(self._display_font, 10, "bold"),
+            anchor="w",
+        ).pack(side=tk.LEFT)
+
+        txt_wrap = tk.Frame(
+            col, bg=BG_INSET, highlightthickness=1, highlightbackground="#332328"
+        )
+        txt_wrap.pack(fill=tk.BOTH, expand=True, pady=(0, 10))
+        scr = ttk.Scrollbar(txt_wrap, orient=tk.VERTICAL, style="App.Vertical.TScrollbar")
+        scr.pack(side=tk.RIGHT, fill=tk.Y)
+
+        box = tk.Text(
+            txt_wrap,
+            bg=BG_INSET,
+            fg=TEXT_SECONDARY,
+            font=(self._ui_font, 9),
+            wrap=tk.WORD,
+            relief=tk.FLAT,
+            bd=0,
+            padx=12,
+            pady=10,
+            spacing1=2,
+            spacing3=4,
+            yscrollcommand=scr.set,
+        )
+        box.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scr.config(command=box.yview)
+        box.tag_configure("h", foreground=TEXT_GOLD, font=(self._ui_font, 9, "bold"))
+        box.tag_configure("k", foreground=TEXT_PRIMARY, font=(self._ui_font, 9, "bold"))
+        box.tag_configure("d", foreground=TEXT_SECONDARY, font=(self._ui_font, 9))
+
+        sections = [
+            ("OYUN PENCERESİ\n", "h"),
+            ("• Pencere Kutusu: ", "k"),
+            ("Açık olan Alfa2 oyun penceresini buradan seçersin.\n", "d"),
+            ("• Yenile: ", "k"),
+            ("Oyunu sonradan açtıysan listeyi yeniler.\n\n", "d"),
+            ("METİN TAŞI MODU AYARLARI\n", "h"),
+            ("• Harita: ", "k"),
+            ("Hangi haritadaysan onu seç. Sohan seçersen buz ve kar yaratıklarını metin sanmaz. Kızıl Orman seçersen orman modelini de açar. Diğer yerlerde Genel seç.\n", "d"),
+            ("• Menzil Sınırı (20m / 25m / 30m): ", "k"),
+            ("Seçtiğin metreden daha uzaktaki metinlere hiç gitmez. Ağaç veya duvar çoksa 20m veya 25m daha iyidir.\n", "d"),
+            ("• Vazgeçme (sn / %97 HP): ", "k"),
+            ("Metine gidip yazdığın saniye boyunca canını %97'nin altına düşüremezse (örnek: takıldı veya vuramıyor) o metinden vazgeçer ve üstteki can barını kapatır.\n", "d"),
+            ("• Terk Manevrası (açı° + sn): ", "k"),
+            ("Metinden vazgeçtikten sonra kamerayı yazdığın açı kadar döndürür ve yazdığın saniye kadar ileri yürüyüp yeni bölgeye geçer.\n", "d"),
+            ("• Metin Taraması (açı° + sn): ", "k"),
+            ("Ekranda metin görmüyorsa her adımda kamerayı yazdığın açı kadar çevirerek 360° etrafa bakar (360 / açı = adım sayısı). Yine bulamazsa ileri yürüyüp tekrar arar.\n\n", "d"),
+            ("KONTROL BUTONLARI VE TUŞLAR\n", "h"),
+            ("• Başlat / Durdur (Num7 / Num8): ", "k"),
+            ("Botu başlatır veya durdurur. NumLock açık olmalıdır.\n", "d"),
+            ("• Önizleme (Num9): ", "k"),
+            ("Fare ve klavyeye hiç dokunmadan botun metinleri nasıl gördüğünü ekranda izletir.\n", "d"),
+            ("• Alarm Sesi: ", "k"),
+            ("İşaretliyse bot kontrolü çözülemediğinde sesli alarm çalar. İşareti kaldırırsan hiç ses çalmaz.\n", "d"),
+            ("• Sustur (Num4): ", "k"),
+            ("O an çalan alarm sesini susturur. Doğrulamayı elle kapatınca bot kendisi devam eder.\n", "d"),
+            ("• Test: ", "k"),
+            ("Alarm sesini denemek için kısa bir ses çalar.\n", "d"),
+            ("• Debugger: ", "k"),
+            ("Botun ne yaptığını, neden bıraktığını, FPS, koordinat ve son 3 saatlik olay/bot kontrol günlüklerini gösterir. İçindeki Tanı Kaydet butonu sorun incelemek için rapor dosyası kaydeder.\n", "d"),
+            ("• Güncelle: ", "k"),
+            ("Yeni sürüm var mı bakar; varsa indirip uygulamayı kapatır, kurar ve yeniden açar. Ayarların silinmez.\n\n", "d"),
+            ("BİLGİ ŞERİDİ\n", "h"),
+            ("• Durum / Süre / Kırılan Taş / Konum / FPS: ", "k"),
+            ("Metin keserken geçen süre Durum kutusunda canlı görünür. Başka bir pencereye tıklarsan bot durmaz; oyuna geri dönünce kaldığı yerden devam eder.\n", "d"),
+        ]
+        for txt_part, tag in sections:
+            box.insert(tk.END, txt_part, tag)
+        box.configure(state=tk.DISABLED)
+
+        CraftButton(
+            col,
+            text="Kapat",
+            command=self._close_about,
+            style="steel",
+            height=30,
+            width=110,
+            font=(self._ui_font, 8, "bold"),
+            cut=6,
+            parent_bg=BG_CARD,
+            rivets=False,
+        ).pack(side=tk.RIGHT)
+
+    def _close_about(self) -> None:
+        if self._about_win is not None:
+            try:
+                self._about_win.destroy()
+            except Exception:
+                pass
+        self._about_win = None
+
+    def _close_window_popup(self) -> None:
+        if self._win_popup is not None:
+            try:
+                self._win_popup.destroy()
+            except Exception:
+                pass
+        self._win_popup = None
+
+    def _toggle_window_popup(self) -> None:
+        if self._win_popup is not None and self._win_popup.winfo_exists():
+            self._close_window_popup()
+            return
+        self._refresh_windows(initial=False)
+        if not self._win_labels:
+            self.window_var.set("Alfa2 penceresi bulunamadı")
+            return
+
+        pop = tk.Toplevel(self.root)
+        pop.overrideredirect(True)
+        pop.configure(bg=BORDER_GOLD_DIM, padx=1, pady=1)
+        pop.attributes("-topmost", True)
+        self._win_popup = pop
+
+        body = tk.Frame(pop, bg=BG_INSET, padx=2, pady=2)
+        body.pack(fill=tk.BOTH, expand=True)
+
+        for idx, lbl in enumerate(self._win_labels):
+            is_sel = idx == self._win_selected_idx
+            base_bg = "#3A161D" if is_sel else BG_INSET
+            base_fg = TEXT_GOLD if is_sel else TEXT_PRIMARY
+            row_lbl = tk.Label(
+                body,
+                text=lbl,
+                bg=base_bg,
+                fg=base_fg,
+                font=(self._ui_font, 9, "bold" if is_sel else "normal"),
+                anchor="w",
+                padx=10,
+                pady=6,
+                cursor="hand2",
+            )
+            row_lbl.pack(fill=tk.X)
+            row_lbl.bind("<Enter>", lambda _e, w=row_lbl: w.configure(bg=CRIMSON_TOP, fg="#FFF8ED"))
+            row_lbl.bind(
+                "<Leave>",
+                lambda _e, w=row_lbl, b=base_bg, f=base_fg: w.configure(bg=b, fg=f),
+            )
+            row_lbl.bind("<Button-1>", lambda _e, i=idx: self._pick_window_index(i))
+
+        self.win_pick_frame.update_idletasks()
+        px = self.win_pick_frame.winfo_rootx()
+        py = self.win_pick_frame.winfo_rooty() + self.win_pick_frame.winfo_height() + 2
+        pw = max(240, self.win_pick_frame.winfo_width())
+        row_h = 30
+        ph = min(220, max(36, len(self._win_labels) * row_h + 6))
+        pop.geometry(f"{pw}x{ph}+{px}+{py}")
+        pop.bind("<Escape>", lambda _e: self._close_window_popup())
+        pop.bind("<FocusOut>", lambda _e: self.root.after(80, self._check_close_window_popup))
+        pop.focus_force()
+
+    def _check_close_window_popup(self) -> None:
+        if self._win_popup is None or not self._win_popup.winfo_exists():
+            return
+        try:
+            focused = self.root.focus_displayof()
+            if focused is None or str(focused).startswith(str(self._win_popup)):
+                return
+        except Exception:
+            pass
+        self._close_window_popup()
+
+    def _pick_window_index(self, idx: int) -> None:
+        if 0 <= idx < len(self._win_labels):
+            self._win_selected_idx = idx
+            self.window_var.set(self._win_labels[idx])
+            self._on_window_selected()
+        self._close_window_popup()
 
     def _update_alarm_controls(self) -> None:
         if hasattr(self, "chk_alarm_sound"):
@@ -2050,20 +2347,24 @@ class AppGUI:
         all_wins = list_open_windows(exclude_hwnd=self._gui_root_hwnd())
         # Strictly list ONLY windows whose title contains 'alfa' (case-insensitive)
         self._windows = [w for w in all_wins if "alfa" in w.title.lower()]
-        labels = [f"{w.title[:44]} ({w.width}x{w.height})" for w in self._windows]
-        self.win_combo["values"] = labels
+        labels = [f"{w.title[:40]} ({w.width}x{w.height})" for w in self._windows]
+        self._win_labels = labels
         if not labels:
-            self.window_var.set("")
+            self._win_selected_idx = -1
+            self.window_var.set("Alfa2 penceresi bulunamadı")
             self.engine.set_target_hwnd(None)
             return
 
         chosen_idx = choose_best_window_index(self._windows, self.config.window_title_hint or "Alfa2")
         if initial or self.window_var.get() not in labels:
-            self.win_combo.current(chosen_idx)
+            self._win_selected_idx = chosen_idx
+            self.window_var.set(labels[chosen_idx])
             self._on_window_selected()
+        else:
+            self._win_selected_idx = labels.index(self.window_var.get())
 
     def _on_window_selected(self) -> None:
-        idx = self.win_combo.current()
+        idx = self._win_selected_idx
         if 0 <= idx < len(self._windows):
             win = self._windows[idx]
             self.engine.set_target_hwnd(win.hwnd)
@@ -2082,7 +2383,7 @@ class AppGUI:
 
     def _on_start(self) -> None:
         if (
-            self.win_combo.current() < 0
+            self._win_selected_idx < 0
             or self.engine.target_hwnd is None
             or self.engine.target_hwnd == self._gui_root_hwnd()
         ):
@@ -2106,7 +2407,7 @@ class AppGUI:
 
     def _on_watch(self) -> None:
         if (
-            self.win_combo.current() < 0
+            self._win_selected_idx < 0
             or self.engine.target_hwnd is None
             or self.engine.target_hwnd == self._gui_root_hwnd()
         ):
@@ -2309,7 +2610,7 @@ class AppGUI:
         fps_str = f"{snap.fps:.1f}" if snap.fps > 0 else "—"
         elapsed_str = self.engine.stats.elapsed_hhmm()
         stones_str = self.engine.stats.stones_text_per_min()
-        self._t_state_var.set(snap.sub_state[:28])
+        self._t_state_var.set(snap.sub_state[:40])
         self._t_elapsed_var.set(elapsed_str)
         self._t_stones_var.set(stones_str)
         self._t_coord_var.set(coord_str)
@@ -2382,6 +2683,8 @@ class AppGUI:
             return
         self._closed = True
         self._close_debugger()
+        self._close_about()
+        self._close_window_popup()
         self._upd_state = "idle"
         self._close_updater()
         try:

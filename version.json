@@ -1,9 +1,9 @@
 {
-    "version":  "4.1.12",
+    "version":  "4.1.13",
     "repo":  "Kraiser61/Alfa2-Metin2-DarkLu-Bot",
     "version_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/latest/download/version.json",
-    "zip_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/download/v4.1.12/darklu_patch_v4.1.12.zip",
-    "sha256":  "1DF470670D13462393434382025AF89D1C30DE4C6D4633387E0D70346DEAEAA3",
+    "zip_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/download/v4.1.13/darklu_patch_v4.1.13.zip",
+    "sha256":  "AEF1C667B3513F8767E981A9CEBC209565E76B8ADC227FF3CE7ABE8EE59B3567",
     "deps_changed":  true,
-    "notes":  "Tani Kaydet raporu sadelestirildi ve guclendirildi: Yonetici (UAC) uyumu, yuklu modeller, Windows OCR (WinRT) durumu ve varsa update.log son 15 satiri eklendi; uzun version.json/DLL/ort_file tekrarlari kisaltildi ve torch kontrolu ana surecin RAM\u0027ini sisirmeden alt surece tasindi."
+    "notes":  "Arayuz duzeltmeleri: Debugger adi kisaltildi, Alarm Sesi/Sustur/Test hizalandi, Kirilan Tas rengi esitlendi, metin keserken gecen sure eklendi, sag ustte Hakkinda rehber penceresi eklendi, temaya uygun oyun pencere secici yapildi, Takilma Kurali-\u003eVazgecme, Tarama Turu-\u003eMetin Taramasi (aci ayarlanabilir), Dolu Metin kaldirildi, Num4: Alarmi Sustur yapildi."
 }

@@ -1200,13 +1200,14 @@ class BotEngine:
                 self._dbg_first_dmg_logged = False
                 self._farm_state = "APPROACHING_AND_ATTACKING"
             else:
-                # Give 2-frame temporal filter 2-3 calm frames at each 30° angle to confirm Metins cleanly
+                # Give 2-frame temporal filter 2-3 calm frames at each scan angle to confirm Metins cleanly
                 has_pending = bool(getattr(self.detector, "_pending_tracks", None))
                 max_wait = 3 if has_pending else 2
                 if self._search_wait_frames < max_wait:
                     self._search_wait_frames += 1
-                    turn_no = min(12, self._roam_rotations + 1)
-                    self.sub_state = f"Etraf taranıyor ({turn_no}/12)"
+                    _deg, total_steps, _dur = self._scan_turn_params()
+                    turn_no = min(total_steps, self._roam_rotations + 1)
+                    self.sub_state = f"Etraf taranıyor ({turn_no}/{total_steps})"
                     return
                 self._search_wait_frames = 0
                 self._farm_state = "ROAMING"
@@ -1376,11 +1377,12 @@ class BotEngine:
                     ocr_pct = float(target_status.hp_pct_ocr) if target_status.hp_pct_ocr is not None else None
                     cur_hp_pct = min(ocr_pct, bar_pct) if ocr_pct is not None else bar_pct
 
+                    cut_sec = max(0.0, now - self._hit_start_ts)
                     if ocr_pct is not None:
-                        self.sub_state = f"Metin kesiliyor (HP %{ocr_pct:.1f})"
+                        self.sub_state = f"Metin kesiliyor (HP %{ocr_pct:.1f} • {cut_sec:.0f} sn)"
                     else:
                         hp_pct = int(round(target_status.abs_hp_ratio * 100))
-                        self.sub_state = f"Metin kesiliyor (HP ~%{hp_pct})"
+                        self.sub_state = f"Metin kesiliyor (HP ~%{hp_pct} • {cut_sec:.0f} sn)"
 
                     # Rule: After 12.0s from arrival, if the Metin has NOT dropped below %97.0
                     # (or dropped < %3.0 from start if it started below %97.0), abandon -> 120° -> 4s walk!
@@ -1544,11 +1546,11 @@ class BotEngine:
             self.hp_detector.reset()
             self.motion_tracker.reset()
             self._search_wait_frames = 0
-            if self._roam_rotations < 12:
-                step_dur = max(0.15, min(0.60, float(getattr(self.config, "cam_turn_step_sec", 0.32))))
-                self.sub_state = f"Etraf taranıyor ({self._roam_rotations + 1}/12)"
-                self._rotate_camera(captured, duration=step_dur)
-                # Screen rotated 30°: clear screen-pixel blacklist so fresh stones aren't masked (world blacklist stays!)
+            turn_deg, total_steps, turn_dur = self._scan_turn_params()
+            if self._roam_rotations < total_steps:
+                self.sub_state = f"Etraf taranıyor ({self._roam_rotations + 1}/{total_steps})"
+                self._rotate_camera(captured, duration=turn_dur)
+                # Screen rotated: clear screen-pixel blacklist so fresh stones aren't masked (world blacklist stays!)
                 self.detector.clear_blacklist()
                 self.detector.reset_temporal_tracker()
                 self._roam_rotations += 1
@@ -1558,6 +1560,14 @@ class BotEngine:
                 self._roam_rotations = 0
                 self._advance_across_map(captured)
             self._farm_state = "SEARCHING"
+
+    def _scan_turn_params(self) -> tuple[float, int, float]:
+        """Return (step_angle_deg, steps_per_360, hold_duration_sec) from config."""
+        turn_deg = max(10.0, min(180.0, float(getattr(self.config, "cam_turn_angle_deg", 30.0))))
+        total_steps = max(1, int(round(360.0 / turn_deg)))
+        base_step = max(0.15, min(0.60, float(getattr(self.config, "cam_turn_step_sec", 0.32))))
+        turn_dur = base_step * (turn_deg / 30.0)
+        return turn_deg, total_steps, turn_dur
 
     def _advance_across_map(self, captured: CapturedFrame, duration_override: Optional[float] = None) -> None:
         """Walk forward for duration_override (or roam_walk_duration_sec), escaping automatically if blocked by a wall."""
