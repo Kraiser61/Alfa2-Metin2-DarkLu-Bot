@@ -1,9 +1,9 @@
 {
-    "version":  "4.1.8",
+    "version":  "4.1.9",
     "repo":  "Kraiser61/Alfa2-Metin2-DarkLu-Bot",
     "version_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/latest/download/version.json",
-    "zip_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/download/v4.1.8/darklu_patch_v4.1.8.zip",
-    "sha256":  "B2ED2377335F01574BEE8D4AEE5531E1257823AE069463D9FECF7F702DFF42A2",
+    "zip_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/download/v4.1.9/darklu_patch_v4.1.9.zip",
+    "sha256":  "B480F11CA397FA253F6DC7E6B73DD7A952645CDB2844C6FE625F1E3654104476",
     "deps_changed":  true,
-    "notes":  "Ust hedef paneli [X] kapatma guclendirildi (fast=False, jitter_px=0, 0.25sn bekleme, 3 deneme, bulunamazsa log). Bosa tiklandi (no_panel_timeout) yoluna ve terk manevrasi sonrasina [X] kapatma guvenlik kontrolu eklendi. Onizleme metinleri, README.md, DarkLu_Setup.exe (4.1.8.0) ve runtime-v1 paketi guncellendi. onnxruntime-gpu==1.24.4 (CUDA 12) duzeltmesi korunur."
+    "notes":  "Kizil Orman\u0027da kirilan metin sonrasinda panelin acik sanilmasini engellemek icin [i][X] canlilik esigi 0.56-\u003e0.66 yapildi, yalnizca kilitli olcekte aranir ve ic cubuk bossa (0.0) zero_hp_age calisir. Botu acik [i][X] paneliyle baslatinca OCR bos/UNKNOWN donerse panel hemen atilmadan 2 kare sonra takip edilip hasar gelmezse kapatilir. Loglara ix skoru eklendi."
 }

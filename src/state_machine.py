@@ -158,6 +158,7 @@ class BotEngine:
         self._target_name_checked: bool = False
         self._target_name_verified_metin: bool = False
         self._target_name_retries: int = 0
+        self._searching_panel_ocr_retries: int = 0
         self._search_wait_frames: int = 0
         self._brake_retries: int = 0
         self._ever_seen_hp_panel: bool = False
@@ -477,6 +478,7 @@ class BotEngine:
             self._target_name_checked = False
             self._target_name_verified_metin = False
             self._target_name_retries = 0
+            self._searching_panel_ocr_retries = 0
             self._hp_lost_ts = 0.0
             self._roam_rotations = 0
             self._search_wait_frames = 0
@@ -791,6 +793,7 @@ class BotEngine:
         self._target_name_checked = False
         self._target_name_verified_metin = False
         self._target_name_retries = 0
+        self._searching_panel_ocr_retries = 0
         self._dbg_first_dmg_logged = False
         if ignore_panel_sec > 0.0:
             self._abandoned_panel_ignore_until = time.time() + ignore_panel_sec
@@ -888,7 +891,8 @@ class BotEngine:
         self._abandoned_panel_ignore_until = time.time() + 6.0
         turn_deg = max(0.0, min(360.0, float(getattr(self.config, "abandon_turn_angle_deg", 120.0))))
         walk_sec = max(0.0, min(30.0, float(getattr(self.config, "abandon_walk_sec", 4.0))))
-        self._dbg(f"Metin bırakıldı ({reason}) -> X kapatılıp {turn_deg:.0f}° dönülecek, {walk_sec:.0f} sn yürünecek")
+        ix_sc_log = float(getattr(self.hp_detector, "_last_ix_score", 0.0))
+        self._dbg(f"Metin bırakıldı ({reason}, ix={ix_sc_log:.2f}) -> X kapatılıp {turn_deg:.0f}° dönülecek, {walk_sec:.0f} sn yürünecek")
         self.sub_state = "Metin bırakıldı, yeni yere gidiliyor"
 
         # 1. Stop character cleanly FIRST, then close the open top-center target HP panel via [X]
@@ -940,12 +944,24 @@ class BotEngine:
                 if self.config.verify_target_name_ocr:
                     is_ix_panel = getattr(self.hp_detector, "_locked_via_ix", False)
                     if not is_ix_panel:
+                        self._searching_panel_ocr_retries = 0
                         self.hp_detector.reset()
                     else:
                         nc = self.hp_detector.extract_name_crop(captured.bgr)
                         rn = self.guard.ocr_small_crop(nc) if nc is not None else ""
                         verdict_live = classify_target_panel_name(rn)
-                        if verdict_live == "METIN":
+                        self._dbg_last_ocr = self._format_target_name(verdict_live, rn)
+                        if verdict_live == "NON_METIN":
+                            self._searching_panel_ocr_retries = 0
+                            self._dbg(f"Açık hedef paneli canavar ({rn.strip()[:24] or 'bilinmiyor'}) -> atlandı")
+                            self.hp_detector.reset()
+                        elif verdict_live == "UNKNOWN" and self._searching_panel_ocr_retries < 2:
+                            # Wait up to 2 calm frames for OCR before accepting an open [i][X] panel
+                            self._searching_panel_ocr_retries += 1
+                            self.sub_state = "Açık hedef paneli okunuyor..."
+                            return
+                        else:
+                            self._searching_panel_ocr_retries = 0
                             self._farm_state = "APPROACHING_AND_ATTACKING"
                             self._arrived = True
                             self._ever_seen_hp_panel = True
@@ -956,8 +972,8 @@ class BotEngine:
                             self._target_pos = None
                             self._target_est = None
                             self._target_world_xy = None
-                            self._target_name_checked = True
-                            self._target_name_verified_metin = True
+                            self._target_name_checked = (verdict_live == "METIN")
+                            self._target_name_verified_metin = (verdict_live == "METIN")
                             self._target_name_retries = 0
                             self._attack_start_ts = now
                             self._hit_start_ts = now
@@ -967,9 +983,12 @@ class BotEngine:
                             self._hp_stall_min_pct = None
                             self._search_wait_frames = 0
                             self._brake_retries = 0
+                            if verdict_live == "METIN":
+                                self._dbg(f"Açık metin paneli algılandı ({rn.strip()[:24]}) -> takip ediliyor")
+                            else:
+                                self._dbg("Açık hedef paneli algılandı (isim okunamadı) -> takip edilip hasar gelmezse kapatılacak")
                             self.sub_state = "Aktif Metin Kesimi Sürüyor (Üst Bar Açık)"
                             return
-                        self.hp_detector.reset()
                 else:
                     self._farm_state = "APPROACHING_AND_ATTACKING"
                     self._arrived = True
@@ -1413,9 +1432,11 @@ class BotEngine:
                     if genuinely_damaged:
                         self.stats.stones_broken += 1
                         self.stats.total_stone_kill_sec += max(0.5, now - self._hit_start_ts)
-                        self._dbg(f"Taş kırıldı ({self.stats.stones_broken}. taş, {now - self._hit_start_ts:.0f} sn) — üst hedef paneli kapandı")
+                        ix_sc_end = float(getattr(self.hp_detector, "_last_ix_score", 0.0))
+                        self._dbg(f"Taş kırıldı ({self.stats.stones_broken}. taş, {now - self._hit_start_ts:.0f} sn, ix={ix_sc_end:.2f}) — üst hedef paneli kapandı")
                     else:
-                        self._dbg("Hedef paneli kapandı (hiç hasar almamıştı) — başkası kırmış veya seçim düşmüş olabilir, yeni metin aranıyor")
+                        ix_sc_end = float(getattr(self.hp_detector, "_last_ix_score", 0.0))
+                        self._dbg(f"Hedef paneli kapandı (hiç hasar almamıştı, ix={ix_sc_end:.2f}) — başkası kırmış veya seçim düşmüş olabilir, yeni metin aranıyor")
                     # Brief ignore prevents leftover co-op monster panels from stalling the next-stone search!
                     self._reset_after_stone_cleared(ignore_panel_sec=1.0)
                 return

@@ -1136,6 +1136,7 @@ class TargetPanelTracker:
         self._ix_scale_confirmed: bool = False
         self._ix_scan_counter: int = 0
         self._ix_last_shape: tuple[int, int] = (0, 0)
+        self._last_ix_score: float = 0.0
         self._pct_reader = TargetHpPctReader()
         self._lock = threading.RLock()
         self.reset()
@@ -1194,7 +1195,10 @@ class TargetPanelTracker:
         return round(min(100.0, max(0.0, (inner_px / float(span)) * 100.0)), 1)
 
     def _match_ix_anchor(
-        self, frame_bgr: np.ndarray, search_rect: Optional[tuple[int, int, int, int]] = None
+        self,
+        frame_bgr: np.ndarray,
+        search_rect: Optional[tuple[int, int, int, int]] = None,
+        locked_scale_only: bool = False,
     ) -> tuple[float, int, int]:
         """Multi-scale match for constant [i][X] panel buttons (100%..175% DPI); checks cached scale first (~0.5ms)."""
         if not self._scaled_ix_tmpls or frame_bgr is None or frame_bgr.size == 0:
@@ -1214,8 +1218,12 @@ class TargetPanelTracker:
 
         # Önce son eşleşen ölçeği dene; tek-ölçek kısayolu yalnızca gerçek ölçek bir kez doğrulandıktan sonra aktif (%125/%150 DPI güvenli!)
         ordered = sorted(self._scaled_ix_tmpls, key=lambda item: 0 if abs(item[0] - self._ix_scale) < 0.02 else 1)
+        if locked_scale_only and self._ix_scale_confirmed:
+            same_scale = [item for item in ordered if abs(item[0] - self._ix_scale) < 0.02]
+            if same_scale:
+                ordered = same_scale
         single_scale_only = False
-        if search_rect is None:
+        if search_rect is None and not locked_scale_only:
             if (h, w) != self._ix_last_shape:
                 self._ix_last_shape = (h, w)
                 self._ix_scan_counter = 0
@@ -1240,11 +1248,13 @@ class TargetPanelTracker:
                 break
             if single_scale_only and idx_s == 0 and val < 0.48:
                 break
-        if best_val >= 0.56:
-            self._ix_scale = best_s
-            self._ix_scale_confirmed = True
-        elif best_val >= 0.52:
-            self._ix_scale = best_s
+        if not locked_scale_only:
+            if best_val >= 0.56:
+                self._ix_scale = best_s
+                self._ix_scale_confirmed = True
+            elif best_val >= 0.52:
+                self._ix_scale = best_s
+        self._last_ix_score = best_val
         return best_val, best_x, best_y
 
     def get_close_button_pos(self, frame_bgr: Optional[np.ndarray] = None) -> Optional[tuple[int, int]]:
@@ -1261,9 +1271,11 @@ class TargetPanelTracker:
                     ox, oy = self._ix_pos
                     pad_x, pad_y = int(round(42 * s)), int(round(6 * s))
                     sc, nx, ny = self._match_ix_anchor(
-                        frame_bgr, (ox - pad_x, oy - pad_y, ox + tw_ix + pad_x, oy + th_ix + pad_y)
+                        frame_bgr,
+                        (ox - pad_x, oy - pad_y, ox + tw_ix + pad_x, oy + th_ix + pad_y),
+                        locked_scale_only=True,
                     )
-                    if sc >= 0.52:
+                    if sc >= 0.66:
                         self._ix_pos = (nx, ny)
                         cx = nx + int(round(36 * self._ix_scale))
                         cy = ny + int(round(10 * self._ix_scale))
@@ -1535,8 +1547,13 @@ class TargetPanelTracker:
             tw_ix = int(round(self._ix_tmpl_gray.shape[1] * s))
             ox, oy = self._ix_pos
             pad_x, pad_y = int(round(42 * s)), int(round(6 * s))
-            ix_sc, nx, ny = self._match_ix_anchor(frame_bgr, (ox - pad_x, oy - pad_y, ox + tw_ix + pad_x, oy + th_ix + pad_y))
-            if ix_sc >= 0.56:
+            ix_sc, nx, ny = self._match_ix_anchor(
+                frame_bgr,
+                (ox - pad_x, oy - pad_y, ox + tw_ix + pad_x, oy + th_ix + pad_y),
+                locked_scale_only=True,
+            )
+            # Measured: real [i][X] is 0.879-0.900 (100%), 0.789-0.807 (125%), 0.850-0.874 (150%); empty bg max 0.557
+            if ix_sc >= 0.66:
                 ix_alive = True
                 s = self._ix_scale
                 shift_thr = max(10, int(round(14 * s)))
@@ -1598,7 +1615,11 @@ class TargetPanelTracker:
         if hp_pct is None and self._ever_damaged and red_cols >= self._min_red_cols + 18:
             target_shifted = True
 
-        if red_cols == 0:
+        # Treat empty inner bar (0.0%) as empty too so stray red forest leaves near the bezel never freeze zero_hp_age
+        bar_effectively_empty = (red_cols == 0) or (
+            self._locked_via_ix and inner_pct is not None and inner_pct <= 0.0 and (hp_pct is None or hp_pct <= 0.0)
+        )
+        if bar_effectively_empty:
             if self._zero_red_since_ts == 0.0:
                 self._zero_red_since_ts = now
         else:
