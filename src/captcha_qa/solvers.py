@@ -1707,22 +1707,96 @@ def _odd_objects(pil_img, top_frac: float = 0.16,
     return boxes
 
 
-def _odd_color_feature(pil_img, box, precomputed=None) -> "np.ndarray":
+def _odd_color_feature(pil_img, box, precomputed=None, use_mask: bool = False) -> "np.ndarray":
     """Nesne için renk/parlaklık imzası (H, S, V histogramı)."""
     import cv2
     import numpy as np
 
     x, y, w, h = box
-    img, _mask, hsv = precomputed if precomputed is not None else _odd_mask(pil_img)
+    img, mask, hsv = precomputed if precomputed is not None else _odd_mask(pil_img)
     x = max(0, min(img.shape[1] - 1, int(x)))
     y = max(0, min(img.shape[0] - 1, int(y)))
     w = max(1, min(img.shape[1] - x, int(w)))
     h = max(1, min(img.shape[0] - y, int(h)))
     crop = hsv[y:y + h, x:x + w]
-    hist = cv2.calcHist([crop], [0, 1, 2], None, [8, 8, 8],
+    cm = None
+    if use_mask and mask is not None:
+        sub_m = mask[y:y + h, x:x + w]
+        if int((sub_m > 0).sum()) >= 30:
+            cm = sub_m
+    hist = cv2.calcHist([crop], [0, 1, 2], cm, [8, 8, 8],
                         [0, 180, 0, 256, 0, 256]).flatten().astype(np.float32)
     s = float(hist.sum())
     return hist / s if s > 0 else hist
+
+
+def _odd_lab_fallback_objects(img_rgb, hsv) -> tuple[list[tuple[int, int, int, int]], "np.ndarray | None"]:
+    """Koyu temada arka planla aynı parlaklıktaki eşyaları CIE Lab farkıyla ayırır."""
+    import cv2
+    import numpy as np
+
+    h_img, w_img = img_rgb.shape[:2]
+    side_margin = max(6, int(round(w_img * 0.03)))
+    lab = cv2.cvtColor(img_rgb, cv2.COLOR_RGB2LAB).astype(np.float32)
+    bg = cv2.medianBlur(lab.astype(np.uint8), 31).astype(np.float32)
+    dL = np.abs(lab[..., 0] - bg[..., 0])
+    dA = lab[..., 1] - bg[..., 1]
+    dB = lab[..., 2] - bg[..., 2]
+    dist = np.sqrt((0.8 * dL) ** 2 + (1.8 * dA) ** 2 + (1.8 * dB) ** 2)
+
+    # İnce neon dalga çizgilerini bastır (kalın parlak eşyalara dokunma)
+    neon_wave = ((hsv[..., 1] >= 175) & (hsv[..., 2] >= 150)).astype(np.uint8) * 255
+    thick_neon = cv2.morphologyEx(neon_wave, cv2.MORPH_OPEN, np.ones((7, 7), np.uint8))
+    thin_wave = cv2.bitwise_and(neon_wave, cv2.bitwise_not(thick_neon))
+
+    best_boxes: list[tuple[int, int, int, int]] = []
+    best_mask = None
+    for thr, open_k, min_area, min_side in (
+        (18, 3, 140, 14),
+        (16, 3, 140, 14),
+        (22, 3, 140, 14),
+        (14, 3, 130, 13),
+        (16, 5, 130, 13),
+        (20, 5, 130, 13),
+    ):
+        m = (dist > thr).astype(np.uint8) * 255
+        m[thin_wave > 0] = 0
+        m[: int(h_img * 0.16), :] = 0
+        m[int(h_img * 0.86):, :] = 0
+        m[:, :side_margin] = 0
+        m[:, -side_margin:] = 0
+        m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((open_k, open_k), np.uint8))
+        m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+        n_cc, _lab, stats, _ = cv2.connectedComponentsWithStats(m, 8)
+        cand_b = []
+        for i in range(1, n_cc):
+            x, y, cw, ch, area = [int(v) for v in stats[i]]
+            if area < min_area or cw < min_side or ch < min_side or cw > 95 or ch > 105:
+                continue
+            if cw / float(ch) > 3.5 or ch / float(cw) > 3.5:
+                continue
+            if area / float(cw * ch) < 0.22:
+                continue
+            cand_b.append((x, y, cw, ch))
+        if len(cand_b) == 9:
+            return cand_b, m
+        if len(cand_b) >= 3 and abs(len(cand_b) - 9) < abs(len(best_boxes) - 9):
+            best_boxes = cand_b
+            best_mask = m
+    return best_boxes, best_mask
+
+
+def _odd_mask_centroid(mask, box: tuple[int, int, int, int]) -> tuple[int, int]:
+    """Kutu içindeki en büyük maske gövdesinin ağırlık merkezi."""
+    import cv2
+
+    x, y, w, h = box
+    crop = mask[y:y + h, x:x + w]
+    n_cc, _lab, stats, cents = cv2.connectedComponentsWithStats(crop, 8)
+    if n_cc < 2:
+        return (x + w // 2, y + h // 2)
+    big = max(range(1, n_cc), key=lambda i: stats[i][4])
+    return (x + int(round(cents[big][0])), y + int(round(cents[big][1])))
 
 
 def _canon_masks(pil_img, box, size: int = 56, precomputed=None):
@@ -1786,9 +1860,13 @@ def solve_odd(pil_img) -> SolveResult:
     result = SolveResult(test_type="farkli")
     pre = _odd_mask(pil_img)
     boxes = _odd_objects(pil_img, precomputed=pre)
+    source_tag = "parlaklik"
+    active_mask = pre[1]
+    use_masked_color = False
 
     if len(boxes) != 9:
         best_boxes = boxes
+        best_mask = active_mask
         _img_rgb, _m0, hsv = pre
         side_margin = max(6, int(round(hsv.shape[1] * 0.03)))
         h_img = hsv.shape[0]
@@ -1822,13 +1900,33 @@ def solve_odd(pil_img) -> SolveResult:
                 cand_b.append((x, y, cw, ch))
             if len(cand_b) == 9:
                 best_boxes = cand_b
+                best_mask = m
                 break
             if len(cand_b) >= 3 and abs(len(cand_b) - 9) < abs(len(best_boxes) - 9):
                 best_boxes = cand_b
+                best_mask = m
+
+        # Koyu eşya / düşük kontrastlı arka plan yedeği (CIE Lab yerel arka plan farkı)
+        if len(best_boxes) != 9:
+            lab_boxes, lab_mask = _odd_lab_fallback_objects(_img_rgb, hsv)
+            if lab_mask is not None and (
+                len(lab_boxes) == 9
+                or (
+                    len(lab_boxes) >= 3
+                    and (len(best_boxes) < 3 or abs(len(lab_boxes) - 9) < abs(len(best_boxes) - 9))
+                )
+            ):
+                best_boxes = lab_boxes
+                best_mask = lab_mask
+                source_tag = "lab_arka_plan"
+                use_masked_color = True
+
         # Hâlâ 9'dan fazla aday varsa en büyük 9 kompakt eşyayı tut (küçük dalga parçalarını ele)
         if len(best_boxes) > 9:
             best_boxes = sorted(best_boxes, key=lambda b: b[2] * b[3], reverse=True)[:9]
         boxes = best_boxes
+        active_mask = best_mask
+        pre = (pre[0], active_mask, pre[2])
 
     if len(boxes) < 3:
         result.notes.append(f"nesne sayısı yetersiz: {len(boxes)}/9")
@@ -1836,7 +1934,7 @@ def solve_odd(pil_img) -> SolveResult:
         return result
 
     variants = [_canon_masks(pil_img, b, precomputed=pre) for b in boxes]
-    colors = [_odd_color_feature(pil_img, b, precomputed=pre) for b in boxes]
+    colors = [_odd_color_feature(pil_img, b, precomputed=pre, use_mask=use_masked_color) for b in boxes]
     n = len(boxes)
     score = []
     for a in range(n):
@@ -1861,9 +1959,14 @@ def solve_odd(pil_img) -> SolveResult:
     dets = []
     for i, b in enumerate(boxes):
         x, y, w, h = b
+        center = (
+            _odd_mask_centroid(active_mask, b)
+            if use_masked_color and active_mask is not None
+            else (x + w // 2, y + h // 2)
+        )
         dets.append(Detection(
             label="farkli" if i == odd else f"benzer{i}",
-            center=(x + w // 2, y + h // 2),
+            center=center,
             box=(x, y, x + w, y + h),
             confidence=1.0 - score[i] if i == odd else score[i],
             kind="object",
@@ -1873,7 +1976,7 @@ def solve_odd(pil_img) -> SolveResult:
     result.click_order = [dets[odd]]
     result.answer = odd
     result.notes.append(
-        f"adet={n}/9 | aykırılık skorları: " + ", ".join(
+        f"adet={n}/9 ({source_tag}) | aykırılık skorları: " + ", ".join(
             f"[{i}]={score[i]:.3f}" for i in range(n))
         + f" | seçilen=[{odd}] ({boxes[odd]}) marj={margin:.3f}")
     result.elapsed_ms = int((time.perf_counter() - started) * 1000)

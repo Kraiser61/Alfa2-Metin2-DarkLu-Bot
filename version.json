@@ -1,9 +1,9 @@
 {
-    "version":  "5.0.1",
+    "version":  "5.0.2",
     "repo":  "Kraiser61/Alfa2-Metin2-DarkLu-Bot",
     "version_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/latest/download/version.json",
-    "zip_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/download/v5.0.1/darklu_patch_v5.0.1.zip",
-    "sha256":  "E87D8F74D04488F6CC9C70B2C9B394A95A2A817D86AB4477C172147A8751D5D9",
+    "zip_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/download/v5.0.2/darklu_patch_v5.0.2.zip",
+    "sha256":  "9A672D63308F53D038F17BEEEB85F7568B234982AF470B74A27B4612DFA1C1B7",
     "deps_changed":  false,
-    "notes":  "DarkLu v5.0.1: Pencere boyutlandirma (kose surukleme) takilmalari giderildi ve arayuz farkli pencere boyutlarina otomatik uyum saglayacak sekilde optimize edildi. Surukleme sirasinda hafif vektor onizleme + birakinca 2x netlestirme (NotchedPanel, CraftButton, CraftSegmentBar), akici onizleme olcekleme (1280x720 tavan), dikey suruklemede sabit yukseklikli sag sutun ve piksel olcumlu DURUM/banner kirpma eklendi."
+    "notes":  "DarkLu v5.0.2: Farkli olan esya testinde koyu renkli esyalarin koyu arka planda kaybolmasi (1/9 gorulup tiklama yapilmamasi) sorunu giderildi. Mevcut parlaklik yontemi korunurken yetersiz kaldigi durumlarda CIE Lab yerel arka plan farki + ince dalga bastirma + maske agirlik merkezi yedegi devreye giriyor."
 }
