@@ -173,7 +173,7 @@ def collect_diagnostics_text(
                 "sp=importlib.util.find_spec('torch');"
                 "tl=(pathlib.Path(next(iter(sp.submodule_search_locations)))/'lib') if (sp and sp.submodule_search_locations) else None;"
                 "((os.add_dll_directory(str(tl)),os.environ.__setitem__('PATH',str(tl)+os.pathsep+os.environ.get('PATH',''))) if (tl and tl.is_dir()) else None);"
-                "s=o.InferenceSession(r'" + str(model_path) + "',providers=['CUDAExecutionProvider','CPUExecutionProvider']);"
+                "s=o.InferenceSession(" + repr(str(model_path)) + ",providers=['CUDAExecutionProvider','CPUExecutionProvider']);"
                 "print('ACTIVE_PROVIDERS:',s.get_providers())"
             )
             add("session_test:\n" + _run_text([sys.executable, "-c", sub_code], timeout_sec=30.0))

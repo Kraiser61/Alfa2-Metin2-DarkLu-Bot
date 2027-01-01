@@ -311,6 +311,8 @@ class BotEngine:
             "nav_blocked": self.navigator.blocked_count,
             "hp_locked": bool(getattr(hp, "_locked", False)),
             "hp_locked_via_ix": bool(getattr(hp, "_locked_via_ix", False)),
+            "hp_ix_tmpl_loaded": getattr(hp, "_ix_tmpl_gray", None) is not None,
+            "hp_bar_tmpl_loaded": getattr(hp, "_tmpl_gray", None) is not None,
             "hp_ix_scale": float(getattr(hp, "_ix_scale", 1.0)),
             "hp_ix_scale_confirmed": bool(getattr(hp, "_ix_scale_confirmed", False)),
             "hp_last_ix_score": round(float(getattr(hp, "_last_ix_score", 0.0)), 3),
@@ -1435,13 +1437,14 @@ class BotEngine:
                     if reclick_due:
                         self._reclick_count += 1
                         close_dets = self.detector.detect(captured.bgr, include_center=True)
+                        sh_rc = max(0.65, min(2.2, captured.height / 1032.0))
                         nearby = []
                         for d in close_dets:
                             if not (
                                 d.score >= 0.48
-                                and d.width >= 36
-                                and d.height >= 40
-                                and math.hypot(d.center[0] - cx_screen, d.center[1] - cy_screen) <= 215
+                                and d.width >= int(round(36 * sh_rc))
+                                and d.height >= int(round(40 * sh_rc))
+                                and math.hypot(d.center[0] - cx_screen, d.center[1] - cy_screen) <= (215.0 * sh_rc)
                             ):
                                 continue
                             if self.detector.is_blacklisted(*d.center):

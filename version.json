@@ -1,9 +1,9 @@
 {
-    "version":  "4.1.10",
+    "version":  "4.1.11",
     "repo":  "Kraiser61/Alfa2-Metin2-DarkLu-Bot",
     "version_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/latest/download/version.json",
-    "zip_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/download/v4.1.10/darklu_patch_v4.1.10.zip",
-    "sha256":  "1BDC3DA41A4AD9915DDED7C4025F2A4219B5F727EAACAB5BDAD30D44C0A6547E",
+    "zip_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/download/v4.1.11/darklu_patch_v4.1.11.zip",
+    "sha256":  "555FE89C94943595C91BEF13CF3551E5D55E4D58C48FC4FB848A5CCEF076D360",
     "deps_changed":  true,
-    "notes":  "Tani Kaydet raporu genisletildi: oyun pencere cozunurlugu/konumu ve monitor sayisi, tum config.json ayarlari, motor/TargetPanelTracker anlik durumu (_ix_scale, ix skoru, ic cubuk, fps/infer_ms, koordinat, kirilan tas), 200 satira kadar Canli Debugger olay/bot gunlugu ve son 100 app.log satiri eklendi."
+    "notes":  "Turkce karakterli yollarda (Masaustu vb.) cv2.imread/imwrite hatasi duzeltildi (panel_ix.png, hp_bar.png, bot sablonlari, alarm PNG). Matematik bot kontrolunde DPI\u003e100% icin INTER_AREA-\u003eINTER_CUBIC yapildi. panel_ix.png olceklerine 1.35 ve 2.00 (4K %200 DPI) eklendi. is_in_blocked_hud() ve yakin tekrar tiklama sinirlari \u003e1032p cozunurluklere gore olceklendi. Tani raporuna hp_ix_tmpl_loaded/hp_bar_tmpl_loaded ve guvenli repr() eklendi."
 }

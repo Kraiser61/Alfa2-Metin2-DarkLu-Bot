@@ -555,7 +555,11 @@ class BotCheckGuard:
         BOT_CHECK_TEMPLATES_DIR.mkdir(parents=True, exist_ok=True)
         loaded: list[tuple[str, np.ndarray]] = []
         for p in sorted(BOT_CHECK_TEMPLATES_DIR.glob("*.png")):
-            img = cv2.imread(str(p), cv2.IMREAD_GRAYSCALE)
+            try:
+                buf = np.fromfile(str(p), dtype=np.uint8)
+                img = cv2.imdecode(buf, cv2.IMREAD_GRAYSCALE) if buf.size > 0 else None
+            except Exception:
+                img = None
             if img is not None and img.size > 0 and img.shape[0] >= 8 and img.shape[1] >= 8:
                 loaded.append((p.name, img))
         with self._lock:
@@ -879,8 +883,12 @@ class BotCheckGuard:
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         alert_path = ALERTS_DIR / f"alarm_{stamp}.png"
         try:
-            cv2.imwrite(str(alert_path), frame_bgr)
-            self.prune_alert_captures(self._MAX_ALERT_CAPTURES)
+            ok, encoded = cv2.imencode(alert_path.suffix or ".png", frame_bgr)
+            if ok:
+                encoded.tofile(str(alert_path))
+                self.prune_alert_captures(self._MAX_ALERT_CAPTURES)
+            else:
+                alert_path = None
         except Exception:
             alert_path = None
         with self._lock:
@@ -1155,8 +1163,7 @@ class BotCheckGuard:
                     bx, by, bw, bh = box
                     nw = 316
                     nh = max(60, int(round(bh / inv_scale)))
-                    interp = cv2.INTER_AREA if inv_scale > 1.0 else cv2.INTER_CUBIC
-                    crop_norm = cv2.resize(frame[by:by + bh, bx:bx + bw], (nw, nh), interpolation=interp)
+                    crop_norm = cv2.resize(frame[by:by + bh, bx:bx + bw], (nw, nh), interpolation=cv2.INTER_CUBIC)
                     math_res = solve_math_expression(crop_norm, engine, modal_box=(0, 0, nw, nh))
                     scaled_clicks = [
                         (int(ox + bx + round(det.center[0] * inv_scale)), int(oy + by + round(det.center[1] * inv_scale)))

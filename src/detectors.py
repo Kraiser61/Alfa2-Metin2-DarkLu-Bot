@@ -126,32 +126,34 @@ def is_in_blocked_hud(
     h: int,
     inv_left: Optional[int] = None,
 ) -> bool:
-    """Central pixel-fixed Alfa2 HUD shield covering ALL non-clickable borders, bars, icons, chat, and Envanter."""
+    """Central DPI/resolution-aware Alfa2 HUD shield covering borders, bars, icons, chat, and Envanter."""
     if is_in_top_right_hud(x, y, w, h):
         return True
+    # Scale UP on >1032p / >100% DPI screens; keep exact 1.0x pixel floor on 1920x1032 and smaller
+    u = max(1.0, min(2.0, h / 1032.0))
     # Title bar across full width
-    if y <= 28:
+    if y <= int(round(28 * u)):
         return True
     # Top-left buff icons
-    if x <= 415 and y <= 74:
+    if x <= int(round(415 * u)) and y <= int(round(74 * u)):
         return True
-    # Top-center Target HP Panel (pixel-fixed height across 1280x976 and 1920x1032)
-    if (w // 2 - 225) <= x <= (w // 2 + 215) and y <= 78:
+    # Top-center Target HP Panel
+    if (w // 2 - int(round(225 * u))) <= x <= (w // 2 + int(round(215 * u))) and y <= int(round(78 * u)):
         return True
     # Left quest / horse icons (Görevler, Binicilik)
-    if x <= 105 and 240 <= y <= 465:
+    if x <= int(round(105 * u)) and int(round(240 * u)) <= y <= int(round(465 * u)):
         return True
     # Open right-edge Envanter + left tab strip
-    if inv_left is not None and x >= max(0, inv_left - 24) and y >= 225:
+    if inv_left is not None and x >= max(0, inv_left - int(round(24 * u))) and y >= int(round(225 * u)):
         return True
     # Bottom-left Statü Geliştir + HP/SP orb
-    if x <= 145 and y >= h - 130:
+    if x <= int(round(145 * u)) and y >= h - int(round(130 * u)):
         return True
     # Bottom quickslot bar
-    if y >= h - 56:
+    if y >= h - int(round(56 * u)):
         return True
     # Bottom-center chat area (so clicks never hit whisper/item links)
-    if (w // 2 - 365) <= x <= (w // 2 + 365) and y >= h - 138:
+    if (w // 2 - int(round(365 * u))) <= x <= (w // 2 + int(round(365 * u))) and y >= h - int(round(138 * u)):
         return True
     return False
 
@@ -1084,6 +1086,17 @@ class TargetStatus:
     zero_hp_age_sec: float = 0.0
 
 
+def _imread_unicode(path: Path, flags: int = cv2.IMREAD_COLOR) -> Optional[np.ndarray]:
+    """Read an image safely from Unicode/Turkish Windows paths (cv2.imread fails on 'Masaüstü' etc.)."""
+    try:
+        buf = np.fromfile(str(path), dtype=np.uint8)
+        if buf.size == 0:
+            return None
+        return cv2.imdecode(buf, flags)
+    except Exception:
+        return None
+
+
 class TargetPanelTracker:
     """Stateful top-center target panel anchored to Alfa2's constant [i][X] buttons (100% -> 0% shatter)."""
 
@@ -1095,7 +1108,7 @@ class TargetPanelTracker:
         self._tmpl_gray: Optional[np.ndarray] = None
         self._scaled_tmpls: list[tuple[int, int, np.ndarray]] = []
         if template_path.exists():
-            img = cv2.imread(str(template_path), cv2.IMREAD_GRAYSCALE)
+            img = _imread_unicode(template_path, cv2.IMREAD_GRAYSCALE)
             if img is not None and img.size > 0:
                 self._tmpl_gray = img
                 th, tw = img.shape[:2]
@@ -1115,11 +1128,11 @@ class TargetPanelTracker:
         self._ix_tmpl_gray: Optional[np.ndarray] = None
         self._scaled_ix_tmpls: list[tuple[float, int, int, np.ndarray]] = []
         if ix_template_path.exists():
-            img_ix = cv2.imread(str(ix_template_path), cv2.IMREAD_GRAYSCALE)
+            img_ix = _imread_unicode(ix_template_path, cv2.IMREAD_GRAYSCALE)
             if img_ix is not None and img_ix.size > 0:
                 self._ix_tmpl_gray = img_ix
                 ith, itw = img_ix.shape[:2]
-                for scale in (1.0, 1.25, 1.50, 0.85, 1.15, 1.75):
+                for scale in (1.0, 1.25, 1.35, 1.50, 0.85, 1.15, 1.75, 2.00):
                     sw = max(10, int(round(itw * scale)))
                     sh = max(8, int(round(ith * scale)))
                     tmpl_ix = (
