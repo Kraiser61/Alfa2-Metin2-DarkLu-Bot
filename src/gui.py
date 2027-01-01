@@ -1072,7 +1072,7 @@ class AppGUI:
 
         make_section_header(
             dbg_col,
-            "BOT KONTROL GÜNLÜĞÜ (Son 3 Saat)",
+            "BOT KONTROL GÜNLÜĞÜ (Son 3 Saat • Maks. 200 Satır)",
             bg=BG_CARD,
             font=(self._ui_font, 8, "bold"),
             accent="#FCD34D",
@@ -1119,7 +1119,7 @@ class AppGUI:
 
         make_section_header(
             dbg_col,
-            "OLAY GÜNLÜĞÜ",
+            "OLAY GÜNLÜĞÜ (Son 3 Saat • Maks. 200 Satır)",
             bg=BG_CARD,
             font=(self._ui_font, 8, "bold"),
             accent=TEXT_GOLD,
@@ -1173,8 +1173,7 @@ class AppGUI:
             self._dbg_vars["bot_count"].set(self.engine.stats.bot_count_text())
         if "system" in self._dbg_vars:
             self._dbg_vars["system"].set(self.engine.get_system_summary())
-        with self.engine._dbg_lock:
-            existing = list(self.engine._dbg_events[-80:])
+        existing = self.engine.get_debug_events()
         existing_bot = self.engine.get_bot_debug_events()
         if existing_bot:
             self._write_bot_debug_events(existing_bot)
@@ -1815,10 +1814,17 @@ class AppGUI:
         if btn is not None:
             btn.set_style("subtle", text="Kaydediliyor...", state=tk.DISABLED)
         target_hwnd = self.engine.target_hwnd
+        recent_ev = self.engine.get_debug_events()[-40:]
+        recent_bot_ev = self.engine.get_bot_debug_events()[-30:]
 
         def _worker() -> None:
             try:
-                out_path = save_diagnostics_to_path(chosen, target_hwnd=target_hwnd)
+                out_path = save_diagnostics_to_path(
+                    chosen,
+                    target_hwnd=target_hwnd,
+                    recent_events=recent_ev,
+                    recent_bot_events=recent_bot_ev,
+                )
                 err = None
             except Exception as exc:
                 out_path = None

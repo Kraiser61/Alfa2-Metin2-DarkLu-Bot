@@ -1036,8 +1036,9 @@ class TargetHpPctReader:
             return None
         roi = frame_bgr[y1:y2, x1:x2]
         if abs(s - 1.0) > 0.04:
-            interp = cv2.INTER_AREA if s > 1.0 else cv2.INTER_CUBIC
-            roi = cv2.resize(roi, (61, 19), interpolation=interp)
+            roi = cv2.resize(roi_raw := roi, (61, 19), interpolation=cv2.INTER_CUBIC)
+        else:
+            roi_raw = roi
         b, g, r = cv2.split(roi)
         min_c = np.minimum(np.minimum(r, g), b)
         sat = np.maximum(np.maximum(r, g), b) - min_c
@@ -1052,6 +1053,17 @@ class TargetHpPctReader:
         val2 = self._read_mask(soft)
         if val2 is not None and (ref_bar_pct is None or abs(val2 - ref_bar_pct) <= 12.0):
             return val2
+
+        # DPI > %100 fallback: nearest-neighbor keeps 1-px strokes and decimal dot sharp
+        if s > 1.04:
+            roi_nn = cv2.resize(roi_raw, (61, 19), interpolation=cv2.INTER_NEAREST)
+            bn, gn, rn = cv2.split(roi_nn)
+            min_n = np.minimum(np.minimum(rn, gn), bn)
+            sat_n = np.maximum(np.maximum(rn, gn), bn) - min_n
+            for thr_v, thr_s in ((195, 38), (165, 55)):
+                val_n = self._read_mask(((min_n >= thr_v) & (sat_n <= thr_s)).astype(np.uint8))
+                if val_n is not None and (ref_bar_pct is None or abs(val_n - ref_bar_pct) <= 12.0):
+                    return val_n
 
         # Never return a reading that grossly contradicts the red bar (e.g. 0.5% on a 90.5% bar)
         if ref_bar_pct is not None:
@@ -1121,6 +1133,7 @@ class TargetPanelTracker:
                     )
                     self._scaled_ix_tmpls.append((scale, sw, sh, tmpl_ix))
         self._ix_scale: float = 1.0
+        self._ix_scale_confirmed: bool = False
         self._ix_scan_counter: int = 0
         self._ix_last_shape: tuple[int, int] = (0, 0)
         self._pct_reader = TargetHpPctReader()
@@ -1157,20 +1170,27 @@ class TargetPanelTracker:
 
     @classmethod
     def _measure_ix_inner_bar_pct(cls, frame_bgr: np.ndarray, bx: int, by: int, scale: float = 1.0) -> Optional[float]:
-        """Measure Alfa2 [i][X]-anchored inner HP bar fill (106*s px, no bezel; supports 100%..175% DPI)."""
+        """Measure Alfa2 [i][X]-anchored inner HP bar fill across interior rows (supports 100%..175% DPI)."""
         if frame_bgr is None or frame_bgr.size == 0:
             return None
         h, w = frame_bgr.shape[:2]
         s = max(0.65, min(2.0, float(scale)))
-        y1 = by + max(1, int(round(2 * s)))
+        y_start = by + max(1, int(round(2 * s)))
+        y_end = min(h, by + max(int(round(2 * s)) + 2, int(round(9 * s))))
         x1 = bx + int(round(12 * s))
         x2 = bx + int(round(118 * s))
         span = x2 - x1
-        if y1 < 0 or y1 >= h or x1 < 0 or x2 > w or span < 20:
+        if y_start < 0 or y_start >= h or y_end <= y_start or x1 < 0 or x2 > w or span < 20:
             return None
-        strip = frame_bgr[y1 : y1 + 1, x1:x2]
-        rm = cls._red_mask(strip, sat_min=80, val_min=65)
-        inner_px = int(np.sum(rm > 0))
+        roi = frame_bgr[y_start:y_end, x1:x2]
+        rm = cls._red_mask(roi, sat_min=80, val_min=65)
+        # Compute fill per interior row to ignore 1-px bezel edges (%0) and center specular highlight dips
+        row_fills = np.sum(rm > 0, axis=1).astype(np.float32)
+        max_fill = float(np.max(row_fills)) if row_fills.size > 0 else 0.0
+        if max_fill <= 0.0:
+            return 0.0
+        solid = row_fills[row_fills >= max_fill * 0.85]
+        inner_px = float(np.median(solid)) if solid.size > 0 else max_fill
         return round(min(100.0, max(0.0, (inner_px / float(span)) * 100.0)), 1)
 
     def _match_ix_anchor(
@@ -1192,14 +1212,15 @@ class TargetPanelTracker:
             return 0.0, 0, 0
         band_g = cv2.cvtColor(frame_bgr[sy1:sy2, sx1:sx2], cv2.COLOR_BGR2GRAY)
 
-        # Önce son eşleşen ölçeği dene (%100 DPI'da tek ölçek ~2ms; 6 karede bir tam ölçek taraması)
+        # Önce son eşleşen ölçeği dene; tek-ölçek kısayolu yalnızca gerçek ölçek bir kez doğrulandıktan sonra aktif (%125/%150 DPI güvenli!)
         ordered = sorted(self._scaled_ix_tmpls, key=lambda item: 0 if abs(item[0] - self._ix_scale) < 0.02 else 1)
         single_scale_only = False
         if search_rect is None:
             if (h, w) != self._ix_last_shape:
                 self._ix_last_shape = (h, w)
                 self._ix_scan_counter = 0
-            if self._ix_scan_counter > 0 and (self._ix_scan_counter % 6) != 0:
+                self._ix_scale_confirmed = False
+            if self._ix_scale_confirmed and self._ix_scan_counter > 0 and (self._ix_scan_counter % 6) != 0:
                 single_scale_only = True
             self._ix_scan_counter += 1
 
@@ -1219,7 +1240,10 @@ class TargetPanelTracker:
                 break
             if single_scale_only and idx_s == 0 and val < 0.48:
                 break
-        if best_val >= 0.52:
+        if best_val >= 0.56:
+            self._ix_scale = best_s
+            self._ix_scale_confirmed = True
+        elif best_val >= 0.52:
             self._ix_scale = best_s
         return best_val, best_x, best_y
 
@@ -1280,7 +1304,8 @@ class TargetPanelTracker:
             return None
 
         band_y1 = max(4, min(28, h // 30))
-        band_y2 = min(160, max(70, h // 4))
+        # Restrict fallback bar scan to actual top target-panel height (never match UI/modal/forest at y=140+)
+        band_y2 = min(115, max(70, int(h * 0.115)))
         band_x1 = int(w * 0.28)
         band_x2 = int(w * 0.66)
         if band_x2 - band_x1 < 60 or band_y2 - band_y1 < 20:

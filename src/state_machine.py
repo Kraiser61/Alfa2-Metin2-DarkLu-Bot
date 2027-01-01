@@ -178,9 +178,12 @@ class BotEngine:
         self._alarm_auto_resume_sec: float = 3.0
         self._alarm_watch_interval_sec: float = 0.8
 
-        # Live Debugger state & event timeline (bot log retains last 3 hours)
+        # Live Debugger state & event timeline (both logs retain last 3 hours, up to 200 lines)
         self._dbg_lock = threading.Lock()
+        self._dbg_retention_sec: float = 3.0 * 3600.0
+        self._dbg_max_lines: int = 200
         self._dbg_events: list[str] = []
+        self._dbg_event_ts: list[float] = []
         self._dbg_last_msg: str = ""
         self._dbg_last_msg_ts: float = 0.0
         self._dbg_bot_retention_sec: float = 3.0 * 3600.0
@@ -255,8 +258,30 @@ class BotEngine:
         self.input.left_click(sx, sy, captured.hwnd, jitter_px=jitter_px, clicks=clicks, fast=fast)
         return True
 
+    def _prune_events_locked(self, now: float) -> None:
+        cutoff = now - self._dbg_retention_sec
+        drop = 0
+        ts_list = self._dbg_event_ts
+        n = len(ts_list)
+        while drop < n and ts_list[drop] < cutoff:
+            drop += 1
+        if drop > 0:
+            del self._dbg_events[:drop]
+            del self._dbg_event_ts[:drop]
+        if len(self._dbg_events) > self._dbg_max_lines:
+            excess = len(self._dbg_events) - self._dbg_max_lines
+            del self._dbg_events[:excess]
+            del self._dbg_event_ts[:excess]
+
+    def get_debug_events(self) -> list[str]:
+        """Return general debugger events from the last 3 hours (up to 200 lines)."""
+        now = time.time()
+        with self._dbg_lock:
+            self._prune_events_locked(now)
+            return list(self._dbg_events)
+
     def _dbg(self, msg: str) -> None:
-        """Append a clean timestamped Turkish event line to the live GUI debugger (deduplicated within 1.5s)."""
+        """Append a clean timestamped Turkish event line to the live GUI debugger (3h / 200 lines)."""
         now = time.time()
         with self._dbg_lock:
             if msg == self._dbg_last_msg and (now - self._dbg_last_msg_ts) < 1.5:
@@ -265,8 +290,8 @@ class BotEngine:
             self._dbg_last_msg_ts = now
             stamp = datetime.now().strftime("%H:%M:%S")
             self._dbg_events.append(f"[{stamp}] {msg}")
-            if len(self._dbg_events) > 150:
-                self._dbg_events = self._dbg_events[-150:]
+            self._dbg_event_ts.append(now)
+            self._prune_events_locked(now)
 
     def _prune_bot_events_locked(self, now: float) -> None:
         cutoff = now - self._dbg_bot_retention_sec
@@ -278,8 +303,8 @@ class BotEngine:
         if drop > 0:
             del self._dbg_bot_events[:drop]
             del self._dbg_bot_event_ts[:drop]
-        if len(self._dbg_bot_events) > 5000:
-            excess = len(self._dbg_bot_events) - 5000
+        if len(self._dbg_bot_events) > self._dbg_max_lines:
+            excess = len(self._dbg_bot_events) - self._dbg_max_lines
             del self._dbg_bot_events[:excess]
             del self._dbg_bot_event_ts[:excess]
 
@@ -326,6 +351,7 @@ class BotEngine:
     def clear_debug_events(self) -> None:
         with self._dbg_lock:
             self._dbg_events.clear()
+            self._dbg_event_ts.clear()
             self._dbg_last_msg = ""
             self._dbg_bot_events.clear()
             self._dbg_bot_event_ts.clear()
@@ -614,7 +640,8 @@ class BotEngine:
             if st.locked and st.panel_alive:
                 pct_val = st.hp_pct_ocr if st.hp_pct_ocr is not None else (st.abs_hp_ratio * 100.0)
                 dmg_s = "hasar var" if st.damage_progressed else "hasar yok"
-                hp_bar_s = f"%{pct_val:.1f} ({dmg_s})"
+                src_s = "iX" if getattr(self.hp_detector, "_locked_via_ix", False) else "yedek"
+                hp_bar_s = f"%{pct_val:.1f} ({dmg_s}, {src_s})"
             else:
                 hp_bar_s = "Yok"
             motion_s = (
@@ -644,8 +671,9 @@ class BotEngine:
             }
             now_dbg = time.time()
             with self._dbg_lock:
+                self._prune_events_locked(now_dbg)
                 self._prune_bot_events_locked(now_dbg)
-                dbg_ev = list(self._dbg_events[-80:])
+                dbg_ev = list(self._dbg_events)
                 dbg_bot_ev = list(self._dbg_bot_events)
         else:
             dbg_info = {}
@@ -839,7 +867,9 @@ class BotEngine:
             self._target_world_xy, self._target_est, duration_sec=60.0, radius_world=14.0
         )
         self._abandoned_panel_ignore_until = time.time() + 6.0
-        self._dbg("Metin bırakıldı (hasar almadı), yeni yere gidiliyor")
+        turn_deg = max(0.0, min(360.0, float(getattr(self.config, "abandon_turn_angle_deg", 120.0))))
+        walk_sec = max(0.0, min(30.0, float(getattr(self.config, "abandon_walk_sec", 4.0))))
+        self._dbg(f"Metin bırakıldı ({reason}) -> X kapatılıp {turn_deg:.0f}° dönülecek, {walk_sec:.0f} sn yürünecek")
         self.sub_state = "Metin bırakıldı, yeni yere gidiliyor"
 
         # 1. Stop character cleanly FIRST, then close the open top-center target HP panel via [X]
@@ -847,12 +877,10 @@ class BotEngine:
 
         # 2. Rotate camera by configured abandon angle (default 120° = 4 x 30° step duration)
         step_dur = max(0.15, min(0.60, float(getattr(self.config, "cam_turn_step_sec", 0.32))))
-        turn_deg = max(0.0, min(360.0, float(getattr(self.config, "abandon_turn_angle_deg", 120.0))))
         if turn_deg > 0.5:
             self._rotate_camera(captured, duration=step_dur * (turn_deg / 30.0))
 
         # 4. Walk forward uninterrupted for configured abandon walk duration (default 4.0s)
-        walk_sec = max(0.0, min(30.0, float(getattr(self.config, "abandon_walk_sec", 4.0))))
         if walk_sec > 0.1:
             self._advance_across_map(captured, duration_override=walk_sec)
 
@@ -988,7 +1016,7 @@ class BotEngine:
                                 if bg_diff <= 3.0:
                                     self.detector.add_blacklist_spot(*cand_d2.center, duration_sec=6.0)
                                     self.detector.reset_temporal_tracker()
-                                    self._dbg("Hareketli hedef (canavar) atlandı")
+                                    self._dbg(f"Hareketli hedef atlandı ({shift_px:.0f} px kaydı) — yürüyen canavar olabilir")
                                     self.sub_state = "Hareketli hedef atlandı, aranıyor"
                                     return
                             chosen = cand_d2
@@ -1013,7 +1041,7 @@ class BotEngine:
                                 est_fl, wxy_fl = self.navigator.project_stone_world(chosen, click_cap.width, click_cap.height)
                                 self.navigator.add_world_blacklist(wxy_fl, est_fl, duration_sec=20.0, radius_world=8.0)
                                 self.detector.reset_temporal_tracker()
-                                self._dbg("Yanlış hedef atlandı")
+                                self._dbg("Kararsız hedef atlandı (ikinci karede kayboldu) — sahte algılama olabilir")
                                 self.sub_state = "Kararsız Hedef Atlandı -> Aranıyor"
                                 self._farm_state = "ROAMING"
                                 return
@@ -1021,13 +1049,14 @@ class BotEngine:
                 est, target_world_xy = self.navigator.project_stone_world(chosen, click_cap.width, click_cap.height)
                 max_dist = float(getattr(self.config, "max_metin_distance_m", 20.0))
                 if est.dist_3d > max_dist:
+                    self._dbg(f"Metin çok uzak (~{int(round(est.dist_3d))}m > {int(round(max_dist))}m sınırı) -> daha yakını aranıyor")
                     self.sub_state = f"Metin Çok Uzak (~{int(round(est.dist_3d))}m > {int(round(max_dist))}m)"
                     self._farm_state = "ROAMING"
                     return
 
                 self._click_dist_px = math.hypot(chosen.center[0] - cx_screen, chosen.center[1] - cy_screen)
                 self.sub_state = f"Metine tıklanıyor (~{int(round(est.dist_3d))}m)"
-                self._dbg(f"Metin seçildi (~{int(round(est.dist_3d))}m)")
+                self._dbg(f"Metin seçildi (~{int(round(est.dist_3d))}m, güven {chosen.score:.2f}) -> çift tıklanıp gidiliyor")
                 if hasattr(self.input, "key_up"):
                     for k in ("w", "q", "e"):
                         try:
@@ -1103,7 +1132,10 @@ class BotEngine:
                         if was_verified_or_damaged:
                             self.stats.stones_broken += 1
                             self.stats.total_stone_kill_sec += max(0.5, now - self._hit_start_ts)
-                            self._dbg(f"Taş kırıldı ({self.stats.stones_broken}. taş, {now - self._hit_start_ts:.0f} sn)")
+                            self._dbg(
+                                f"Taş kırıldı ({self.stats.stones_broken}. taş, {now - self._hit_start_ts:.0f} sn) — "
+                                f"üst panel canavara geçti ({rn_s.strip()[:24] or 'canavar'})"
+                            )
                         self._reset_after_stone_cleared(ignore_panel_sec=1.5)
                         self.sub_state = "Taş Kırıldı"
                         return
@@ -1184,8 +1216,12 @@ class BotEngine:
                     contested_by_bar = pct_val is None and target_status.abs_hp_ratio < 0.945
                     if contested_by_pct or contested_by_bar:
                         shown_pct = pct_val if pct_val is not None else (target_status.abs_hp_ratio * 100.0)
+                        src_pct = "yazı" if pct_val is not None else "çubuk"
                         logger.info("Contested Metin skipped (<95%% HP): %.1f%% (raw=%r)", shown_pct, raw_name)
-                        self._dbg(f"Başkası kesiyor (%{shown_pct:.0f}), atlandı")
+                        self._dbg(
+                            f"Başkası kesiyor: HP %{shown_pct:.1f} ({src_pct}, <%95) -> "
+                            "durduruldu, X kapatılıp 35 sn atlanacak"
+                        )
                         self._stop_and_close_target(captured, hold_sec=0.25)
                         if self._target_pos is not None:
                             self.detector.add_blacklist_spot(*self._target_pos, duration_sec=35.0)
@@ -1273,7 +1309,7 @@ class BotEngine:
                                 ocr_s = f"%{ocr_pct:.1f}" if ocr_pct is not None else "—"
                                 self._abandon_stalled_metin(
                                     captured,
-                                    f"{stall_sec:.0f}sn HP %{hp_keep_threshold:.0f} Altina Dusmedi (ilk=%{init_p:.1f} min=%{min_p:.1f} ocr={ocr_s} bar=%{bar_pct:.1f})",
+                                    f"{stall_sec:.0f} sn HP %{hp_keep_threshold:.0f} altına inmedi: ilk=%{init_p:.1f}, en düşük=%{min_p:.1f}, yazı={ocr_s}, çubuk=%{bar_pct:.1f}",
                                 )
                                 return
 
@@ -1295,7 +1331,7 @@ class BotEngine:
                                     return
                             self._abandon_stalled_metin(
                                 captured,
-                                f"Hasar sonrasi {target_status.last_damage_age_sec:.0f}sn ilerleme yok",
+                                f"hasar başladıktan sonra {target_status.last_damage_age_sec:.0f} sn boyunca yeni hasar gelmedi",
                             )
                             return
 
@@ -1329,6 +1365,10 @@ class BotEngine:
                         if nearby:
                             nearby.sort(key=lambda d: math.hypot(d.center[0] - cx_screen, d.center[1] - cy_screen))
                             self.sub_state = "Durdu -> Taşa Tekrar Kilitleniyor"
+                            self._dbg(
+                                f"Karakter durdu ve {target_status.last_damage_age_sec:.1f} sn hasar yok -> "
+                                f"yakındaki metine tekrar tıklanıyor ({self._reclick_count}/2)"
+                            )
                             self._safe_frame_click(captured, *nearby[0].click_point, jitter_px=2, clicks=2, fast=False)
                     return
 
@@ -1347,9 +1387,9 @@ class BotEngine:
                     if genuinely_damaged:
                         self.stats.stones_broken += 1
                         self.stats.total_stone_kill_sec += max(0.5, now - self._hit_start_ts)
-                        self._dbg(f"Taş kırıldı ({self.stats.stones_broken}. taş, {now - self._hit_start_ts:.0f} sn)")
+                        self._dbg(f"Taş kırıldı ({self.stats.stones_broken}. taş, {now - self._hit_start_ts:.0f} sn) — üst hedef paneli kapandı")
                     else:
-                        self._dbg("Hedef kapandı (hasar almadı), yeniden aranıyor")
+                        self._dbg("Hedef paneli kapandı (hiç hasar almamıştı) — başkası kırmış veya seçim düşmüş olabilir, yeni metin aranıyor")
                     # Brief ignore prevents leftover co-op monster panels from stalling the next-stone search!
                     self._reset_after_stone_cleared(ignore_panel_sec=1.0)
                 return
@@ -1377,7 +1417,7 @@ class BotEngine:
                         self.navigator.add_world_blacklist(
                             self._target_world_xy, self._target_est, duration_sec=20.0, radius_world=8.0
                         )
-                        self._dbg("Boşa tıklandı, üst bar açılmadı -> yeniden aranıyor")
+                        self._dbg(f"Boşa tıklandı: {elapsed:.1f} sn içinde üstte HP paneli açılmadı -> bu nokta kara listeye alındı, yeniden aranıyor")
                         self._reset_after_stone_cleared()
                         self.sub_state = "Boşa tıklandı, yeniden aranıyor"
                         return
@@ -1735,10 +1775,10 @@ class BotEngine:
                 )
 
             if self.config.use_hp_bar_detection:
-                # In SEARCHING with OCR enabled, only [i][X]-anchored Alfa2 panels are accepted (~0.5 ms vs 10.9 ms!)
+                # Alfa2'de OCR doğrulama açıkken yalnızca gerçek [i][X] üst panelini kilitle (sahte kırmızı şeritleri engeller!)
                 ix_only_scan = (
                     mode == "FARMING"
-                    and self._farm_state == "SEARCHING"
+                    and self._farm_state in ("SEARCHING", "APPROACHING_AND_ATTACKING")
                     and self.config.verify_target_name_ocr
                     and not self.hp_detector._locked
                 )

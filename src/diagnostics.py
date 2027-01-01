@@ -50,7 +50,11 @@ def _run_text(cmd: list[str], timeout_sec: float = 15.0) -> str:
         return f"HATA: {exc}"
 
 
-def collect_diagnostics_text(target_hwnd: int | None = None) -> str:
+def collect_diagnostics_text(
+    target_hwnd: int | None = None,
+    recent_events: list[str] | None = None,
+    recent_bot_events: list[str] | None = None,
+) -> str:
     """Collect read-only environment, GPU, CUDA, ONNX, RapidOCR, and log details."""
     lines: list[str] = []
     add = lines.append
@@ -179,6 +183,14 @@ def collect_diagnostics_text(target_hwnd: int | None = None) -> str:
     else:
         add("Bulunamadi")
 
+    if recent_bot_events is not None:
+        add("\n--- CANLI DEBUGGER: BOT KONTROL (SON 30) ---")
+        add("\n".join(recent_bot_events[-30:]) if recent_bot_events else "(bos)")
+
+    if recent_events is not None:
+        add("\n--- CANLI DEBUGGER: OLAY GUNLUGU (SON 40) ---")
+        add("\n".join(recent_events[-40:]) if recent_events else "(bos)")
+
     add("\n--- LOG (SON 40 SATIR) ---")
     log_path = LOGS_DIR / "app.log"
     if log_path.exists():
@@ -193,11 +205,20 @@ def collect_diagnostics_text(target_hwnd: int | None = None) -> str:
     return "\n".join(lines) + "\n"
 
 
-def save_diagnostics_to_path(out_path: Path | str, target_hwnd: int | None = None) -> Path:
+def save_diagnostics_to_path(
+    out_path: Path | str,
+    target_hwnd: int | None = None,
+    recent_events: list[str] | None = None,
+    recent_bot_events: list[str] | None = None,
+) -> Path:
     """Write diagnostic report to the user-selected file path."""
     dest = Path(out_path)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    report = collect_diagnostics_text(target_hwnd=target_hwnd)
+    report = collect_diagnostics_text(
+        target_hwnd=target_hwnd,
+        recent_events=recent_events,
+        recent_bot_events=recent_bot_events,
+    )
     dest.write_text(report, encoding="utf-8")
     return dest
 
