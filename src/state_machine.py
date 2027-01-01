@@ -297,6 +297,16 @@ class BotEngine:
             "mode": self.mode,
             "farm_state": self._farm_state,
             "sub_state": self.sub_state,
+            "loaded_models": self.detector.loaded_model_names,
+            "yolo_using_cuda": self.detector.using_cuda,
+            "win_ocr_target": {
+                "ready": bool(getattr(self.guard._target_ocr, "_ready", False)),
+                "lang": str(getattr(self.guard._target_ocr, "lang", "") or ""),
+            },
+            "win_ocr_bg": {
+                "ready": bool(getattr(self.guard._ocr, "_ready", False)),
+                "lang": str(getattr(self.guard._ocr, "lang", "") or ""),
+            },
             "fps": round(self._dbg_last_fps, 1),
             "infer_ms": round(self._dbg_last_infer_ms, 1),
             "active_farm_sec": round(self.stats.active_farm_sec, 1),

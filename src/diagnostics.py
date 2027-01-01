@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ctypes
+from ctypes import wintypes
 import datetime
 import importlib.util
 import json
@@ -32,6 +33,54 @@ def get_real_desktop_dir() -> Path:
     return p_def if p_def.is_dir() else Path.home()
 
 
+def _is_current_process_admin() -> bool:
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+def _is_hwnd_elevated(hwnd: int) -> bool | None:
+    """Check whether the process owning hwnd is elevated (admin). Returns None if unknown."""
+    try:
+        u32 = ctypes.windll.user32
+        k32 = ctypes.windll.kernel32
+        adv = ctypes.windll.advapi32
+        pid = wintypes.DWORD(0)
+        u32.GetWindowThreadProcessId(wintypes.HWND(int(hwnd)), ctypes.byref(pid))
+        if not pid.value:
+            return None
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        TOKEN_QUERY = 0x0008
+        TokenElevation = 20
+        hproc = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
+        if not hproc:
+            err = ctypes.get_last_error()
+            # Access denied on a visible window when we are non-admin usually indicates elevation/UIPI
+            return True if err == 5 else None
+        try:
+            htok = wintypes.HANDLE()
+            if not adv.OpenProcessToken(hproc, TOKEN_QUERY, ctypes.byref(htok)):
+                return None
+            try:
+                elev = wintypes.DWORD(0)
+                ret_len = wintypes.DWORD(0)
+                ok = adv.GetTokenInformation(
+                    htok,
+                    TokenElevation,
+                    ctypes.byref(elev),
+                    ctypes.sizeof(elev),
+                    ctypes.byref(ret_len),
+                )
+                return bool(elev.value) if ok else None
+            finally:
+                k32.CloseHandle(htok)
+        finally:
+            k32.CloseHandle(hproc)
+    except Exception:
+        return None
+
+
 def _run_text(cmd: list[str], timeout_sec: float = 15.0) -> str:
     try:
         creationflags = int(getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -56,12 +105,22 @@ def collect_diagnostics_text(
     recent_bot_events: list[str] | None = None,
     engine_state: dict[str, object] | None = None,
 ) -> str:
-    """Collect read-only environment, GPU, CUDA, ONNX, RapidOCR, and log details."""
+    """Collect read-only environment, GPU, CUDA, ONNX, OCR, config, and live state details."""
     lines: list[str] = []
     add = lines.append
 
     add("=== DARKLU SISTEM & GPU TANI RAPORU ===")
     add(f"Tarih       : {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+
+    ver_summary = "Bulunamadi"
+    ver_path = BASE_DIR / "version.json"
+    if ver_path.exists():
+        try:
+            vj = json.loads(ver_path.read_text(encoding="utf-8-sig", errors="replace"))
+            ver_summary = f"{vj.get('version', '?')} (deps_changed={vj.get('deps_changed', False)})"
+        except Exception as exc:
+            ver_summary = f"Okunamadi ({exc})"
+    add(f"Surum       : {ver_summary}")
     add(f"Windows     : {platform.platform()}")
     add(f"Klasor      : {BASE_DIR}")
     add(f"Python      : {sys.executable} ({sys.version.split()[0]})")
@@ -69,6 +128,8 @@ def collect_diagnostics_text(
     dpi_info = "Bilinmiyor"
     win_info = "Secili degil"
     mon_info = "Bilinmiyor"
+    bot_admin = _is_current_process_admin()
+    game_admin: bool | None = None
     try:
         u32 = ctypes.windll.user32
         mon_cnt = int(u32.GetSystemMetrics(80))  # SM_CMONITORS
@@ -90,24 +151,21 @@ def collect_diagnostics_text(
                 win_info = f"{rw}x{rh} @ ({rl},{rt}) | baslik={title!r}"
             else:
                 win_info = f"Konum alinamadi | baslik={title!r}"
+            game_admin = _is_hwnd_elevated(int(target_hwnd))
     except Exception:
         pass
+
+    uac_note = ""
+    if game_admin is True and not bot_admin:
+        uac_note = " [UYARI: Oyun yonetici, bot degil — tiklamalar engellenebilir!]"
+    game_admin_s = "Bilinmiyor" if game_admin is None else str(game_admin)
     add(f"Oyun DPI    : {dpi_info}")
     add(f"Oyun Pencere: {win_info}")
     add(f"Monitorler  : {mon_info}")
+    add(f"Yonetici    : Bot={bot_admin}, Oyun={game_admin_s}{uac_note}")
 
     vc_dll = Path(os.environ.get("WINDIR", r"C:\Windows")) / "System32" / "vcruntime140_1.dll"
-    add(f"VC++ DLL    : {vc_dll.exists()} ({vc_dll})")
-
-    add("\n--- VERSION.JSON ---")
-    ver_path = BASE_DIR / "version.json"
-    if ver_path.exists():
-        try:
-            add(ver_path.read_text(encoding="utf-8-sig", errors="replace").strip())
-        except Exception as exc:
-            add(f"Okunamadi: {exc}")
-    else:
-        add("Bulunamadi")
+    add(f"VC++ DLL    : {vc_dll.exists()}")
 
     add("\n--- NVIDIA-SMI ---")
     nv_smi = "nvidia-smi"
@@ -122,14 +180,14 @@ def collect_diagnostics_text(
     filtered = [ln for ln in pip_out.splitlines() if any(k in ln.lower() for k in keep_keys) or ln.startswith("(exit=")]
     add("\n".join(filtered) if filtered else pip_out)
 
-    add("\n--- TORCH & CUDA DLL KONTROLU ---")
+    add("\n--- GPU / CUDA / ONNX OTURUM TESTI ---")
     try:
         sp = importlib.util.find_spec("torch")
-        add(f"torch_spec  : {bool(sp)}")
-        torch_lib = None
-        if sp and sp.submodule_search_locations:
-            torch_lib = pathlib.Path(next(iter(sp.submodule_search_locations))) / "lib"
-        add(f"torch_lib   : {torch_lib}")
+        torch_lib = (
+            pathlib.Path(next(iter(sp.submodule_search_locations))) / "lib"
+            if (sp and sp.submodule_search_locations)
+            else None
+        )
         if torch_lib and torch_lib.is_dir():
             check_dlls = [
                 "cublasLt64_12.dll",
@@ -141,54 +199,48 @@ def collect_diagnostics_text(
                 "cufft64_11.dll",
                 "nvrtc64_120_0.dll",
             ]
-            dll_map = {n: (torch_lib / n).exists() for n in check_dlls}
-            add(f"dlls        : {dll_map}")
-            try:
-                os.add_dll_directory(str(torch_lib))
-                os.environ["PATH"] = str(torch_lib) + os.pathsep + os.environ.get("PATH", "")
-            except Exception as exc:
-                add(f"add_dll_dir err: {exc}")
-        import torch  # type: ignore
+            missing = [n for n in check_dlls if not (torch_lib / n).exists()]
+            if not missing:
+                add(f"CUDA DLL    : Tam ({len(check_dlls)}/{len(check_dlls)})")
+            else:
+                add(f"CUDA DLL    : EKSIK -> {missing}")
+        else:
+            add("CUDA DLL    : torch/lib bulunamadi (CPU kurulum)")
 
-        add(f"torch_ver   : {torch.__version__}")
-        add(f"cuda_build  : {torch.version.cuda}")
-        add(f"cuda_avail  : {torch.cuda.is_available()}")
-        if torch.cuda.is_available():
-            add(f"gpu_name    : {torch.cuda.get_device_name(0)}")
-    except Exception:
-        add("TORCH HATA:\n" + traceback.format_exc().strip())
-
-    add("\n--- ONNX RUNTIME & MODEL OTURUM TESTI ---")
-    try:
         import onnxruntime as ort  # type: ignore
 
+        disk_models = sorted(p.name for p in MODELS_DIR.glob("*.onnx")) if MODELS_DIR.is_dir() else []
         add(f"ort_ver     : {ort.__version__}")
-        add(f"ort_file    : {ort.__file__}")
         add(f"ort_avail   : {ort.get_available_providers()}")
+        add(f"disk_models : {disk_models}")
+
         model_path = MODELS_DIR / "genel.onnx"
-        add(f"model_exists: {model_path.exists()} ({model_path})")
         if model_path.exists():
+            # Run torch + ORT InferenceSession check in a short-lived subprocess so main bot RAM stays lean
             sub_code = (
                 "import os,pathlib,importlib.util,onnxruntime as o;"
                 "sp=importlib.util.find_spec('torch');"
                 "tl=(pathlib.Path(next(iter(sp.submodule_search_locations)))/'lib') if (sp and sp.submodule_search_locations) else None;"
                 "((os.add_dll_directory(str(tl)),os.environ.__setitem__('PATH',str(tl)+os.pathsep+os.environ.get('PATH',''))) if (tl and tl.is_dir()) else None);"
                 "s=o.InferenceSession(" + repr(str(model_path)) + ",providers=['CUDAExecutionProvider','CPUExecutionProvider']);"
-                "print('ACTIVE_PROVIDERS:',s.get_providers())"
+                "print('ACTIVE_PROVIDERS:',s.get_providers());"
+                "exec(\"try:\\n import torch\\n print('TORCH:',torch.__version__,'cuda_build=',torch.version.cuda,'cuda_avail=',torch.cuda.is_available())\\nexcept Exception as e:\\n print('TORCH_ERR:',e)\")"
             )
             add("session_test:\n" + _run_text([sys.executable, "-c", sub_code], timeout_sec=30.0))
+        else:
+            add("session_test: genel.onnx bulunamadi")
     except Exception:
         add("ORT HATA:\n" + traceback.format_exc().strip())
 
-    add("\n--- RAPIDOCR DURUMU ---")
+    add("\n--- OCR DURUMU ---")
     try:
         from .captcha_qa.ocr_engine import OCREngine
 
         inst = getattr(OCREngine, "_instance", None)
         if inst is None:
-            add("OCREngine   : Henuz yuklenmedi (beklemede)")
+            add("RapidOCR    : Henuz yuklenmedi (beklemede)")
         else:
-            add(f"OCREngine   : kind={inst.kind}, device={inst.device}, using_cuda={inst.using_cuda}")
+            add(f"RapidOCR    : kind={inst.kind}, device={inst.device}, using_cuda={inst.using_cuda}")
         add(f"can_use_cuda: {OCREngine._can_use_cuda()}")
     except Exception:
         add("OCR HATA:\n" + traceback.format_exc().strip())
@@ -221,7 +273,17 @@ def collect_diagnostics_text(
         add(f"\n--- CANLI DEBUGGER: OLAY GUNLUGU ({len(recent_events[-200:])} satir) ---")
         add("\n".join(recent_events[-200:]) if recent_events else "(bos)")
 
-    add("\n--- LOG (SON 100 SATIR) ---")
+    upd_log = LOGS_DIR / "update.log"
+    if upd_log.exists():
+        try:
+            upd_lines = [ln for ln in upd_log.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip()]
+            if upd_lines:
+                add("\n--- UPDATE.LOG (SON 15 SATIR) ---")
+                add("\n".join(upd_lines[-15:]))
+        except Exception:
+            pass
+
+    add("\n--- APP.LOG (SON 100 SATIR) ---")
     log_path = LOGS_DIR / "app.log"
     if log_path.exists():
         try:

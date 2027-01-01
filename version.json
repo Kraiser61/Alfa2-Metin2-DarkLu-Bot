@@ -1,9 +1,9 @@
 {
-    "version":  "4.1.11",
+    "version":  "4.1.12",
     "repo":  "Kraiser61/Alfa2-Metin2-DarkLu-Bot",
     "version_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/latest/download/version.json",
-    "zip_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/download/v4.1.11/darklu_patch_v4.1.11.zip",
-    "sha256":  "555FE89C94943595C91BEF13CF3551E5D55E4D58C48FC4FB848A5CCEF076D360",
+    "zip_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/download/v4.1.12/darklu_patch_v4.1.12.zip",
+    "sha256":  "1DF470670D13462393434382025AF89D1C30DE4C6D4633387E0D70346DEAEAA3",
     "deps_changed":  true,
-    "notes":  "Turkce karakterli yollarda (Masaustu vb.) cv2.imread/imwrite hatasi duzeltildi (panel_ix.png, hp_bar.png, bot sablonlari, alarm PNG). Matematik bot kontrolunde DPI\u003e100% icin INTER_AREA-\u003eINTER_CUBIC yapildi. panel_ix.png olceklerine 1.35 ve 2.00 (4K %200 DPI) eklendi. is_in_blocked_hud() ve yakin tekrar tiklama sinirlari \u003e1032p cozunurluklere gore olceklendi. Tani raporuna hp_ix_tmpl_loaded/hp_bar_tmpl_loaded ve guvenli repr() eklendi."
+    "notes":  "Tani Kaydet raporu sadelestirildi ve guclendirildi: Yonetici (UAC) uyumu, yuklu modeller, Windows OCR (WinRT) durumu ve varsa update.log son 15 satiri eklendi; uzun version.json/DLL/ort_file tekrarlari kisaltildi ve torch kontrolu ana surecin RAM\u0027ini sisirmeden alt surece tasindi."
 }
