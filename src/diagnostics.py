@@ -54,6 +54,7 @@ def collect_diagnostics_text(
     target_hwnd: int | None = None,
     recent_events: list[str] | None = None,
     recent_bot_events: list[str] | None = None,
+    engine_state: dict[str, object] | None = None,
 ) -> str:
     """Collect read-only environment, GPU, CUDA, ONNX, RapidOCR, and log details."""
     lines: list[str] = []
@@ -66,14 +67,34 @@ def collect_diagnostics_text(
     add(f"Python      : {sys.executable} ({sys.version.split()[0]})")
 
     dpi_info = "Bilinmiyor"
+    win_info = "Secili degil"
+    mon_info = "Bilinmiyor"
     try:
+        u32 = ctypes.windll.user32
+        mon_cnt = int(u32.GetSystemMetrics(80))  # SM_CMONITORS
+        vx = int(u32.GetSystemMetrics(76))
+        vy = int(u32.GetSystemMetrics(77))
+        vw = int(u32.GetSystemMetrics(78))
+        vh = int(u32.GetSystemMetrics(79))
+        mon_info = f"{mon_cnt} monitor (sanal={vw}x{vh} @ {vx},{vy})"
         if target_hwnd:
-            raw_dpi = int(ctypes.windll.user32.GetDpiForWindow(int(target_hwnd)))
+            raw_dpi = int(u32.GetDpiForWindow(int(target_hwnd)))
             if raw_dpi > 0:
                 dpi_info = f"%{int(round((raw_dpi / 96.0) * 100.0))} (dpi={raw_dpi})"
+            from .window_capture import get_client_screen_rect, get_window_title
+
+            rect = get_client_screen_rect(int(target_hwnd))
+            title = get_window_title(int(target_hwnd))
+            if rect is not None:
+                rl, rt, rw, rh = rect
+                win_info = f"{rw}x{rh} @ ({rl},{rt}) | baslik={title!r}"
+            else:
+                win_info = f"Konum alinamadi | baslik={title!r}"
     except Exception:
         pass
     add(f"Oyun DPI    : {dpi_info}")
+    add(f"Oyun Pencere: {win_info}")
+    add(f"Monitorler  : {mon_info}")
 
     vc_dll = Path(os.environ.get("WINDIR", r"C:\Windows")) / "System32" / "vcruntime140_1.dll"
     add(f"VC++ DLL    : {vc_dll.exists()} ({vc_dll})")
@@ -172,31 +193,40 @@ def collect_diagnostics_text(
     except Exception:
         add("OCR HATA:\n" + traceback.format_exc().strip())
 
-    add("\n--- CONFIG OZET ---")
+    add("\n--- CONFIG (TUM AYARLAR) ---")
     if CONFIG_PATH.exists():
         try:
             cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8-sig"))
-            keys = ("map_profile", "active_models", "max_metin_distance_m", "hp_stall_timeout_sec", "alarm_sound_enabled")
-            add(json.dumps({k: cfg.get(k) for k in keys}, ensure_ascii=False, indent=2))
+            out_cfg = {}
+            for k, v in cfg.items():
+                if k == "bot_check_keywords" and isinstance(v, list):
+                    out_cfg[k] = f"({len(v)} kelime)"
+                else:
+                    out_cfg[k] = v
+            add(json.dumps(out_cfg, ensure_ascii=False, indent=2))
         except Exception as exc:
             add(f"Okunamadi: {exc}")
     else:
         add("Bulunamadi")
 
+    if engine_state:
+        add("\n--- MOTOR & HEDEF PANEL ANLIK DURUMU ---")
+        add(json.dumps(engine_state, ensure_ascii=False, indent=2, default=str))
+
     if recent_bot_events is not None:
-        add("\n--- CANLI DEBUGGER: BOT KONTROL (SON 30) ---")
-        add("\n".join(recent_bot_events[-30:]) if recent_bot_events else "(bos)")
+        add(f"\n--- CANLI DEBUGGER: BOT KONTROL ({len(recent_bot_events[-200:])} satir) ---")
+        add("\n".join(recent_bot_events[-200:]) if recent_bot_events else "(bos)")
 
     if recent_events is not None:
-        add("\n--- CANLI DEBUGGER: OLAY GUNLUGU (SON 40) ---")
-        add("\n".join(recent_events[-40:]) if recent_events else "(bos)")
+        add(f"\n--- CANLI DEBUGGER: OLAY GUNLUGU ({len(recent_events[-200:])} satir) ---")
+        add("\n".join(recent_events[-200:]) if recent_events else "(bos)")
 
-    add("\n--- LOG (SON 40 SATIR) ---")
+    add("\n--- LOG (SON 100 SATIR) ---")
     log_path = LOGS_DIR / "app.log"
     if log_path.exists():
         try:
             raw_lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
-            add("\n".join(raw_lines[-40:]))
+            add("\n".join(raw_lines[-100:]))
         except Exception as exc:
             add(f"Okunamadi: {exc}")
     else:
@@ -210,6 +240,7 @@ def save_diagnostics_to_path(
     target_hwnd: int | None = None,
     recent_events: list[str] | None = None,
     recent_bot_events: list[str] | None = None,
+    engine_state: dict[str, object] | None = None,
 ) -> Path:
     """Write diagnostic report to the user-selected file path."""
     dest = Path(out_path)
@@ -218,6 +249,7 @@ def save_diagnostics_to_path(
         target_hwnd=target_hwnd,
         recent_events=recent_events,
         recent_bot_events=recent_bot_events,
+        engine_state=engine_state,
     )
     dest.write_text(report, encoding="utf-8")
     return dest

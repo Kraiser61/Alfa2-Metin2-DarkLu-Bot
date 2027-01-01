@@ -196,6 +196,8 @@ class BotEngine:
         self._dbg_last_status: TargetStatus = TargetStatus()
         self._dbg_world_scroll: bool = False
         self._dbg_center_combat: bool = False
+        self._dbg_last_fps: float = 0.0
+        self._dbg_last_infer_ms: float = 0.0
         self._dbg_first_dmg_logged: bool = False
         self._dbg_watch_panel_open: bool = False
         self._dbg_watch_last_stone_ts: float = 0.0
@@ -280,6 +282,47 @@ class BotEngine:
         with self._dbg_lock:
             self._prune_events_locked(now)
             return list(self._dbg_events)
+
+    def get_diagnostics_snapshot(self) -> dict[str, object]:
+        """Read-only live engine & TargetPanelTracker state for diagnostic reports."""
+        hp = self.hp_detector
+        zero_ts = float(getattr(hp, "_zero_red_since_ts", 0.0) or 0.0)
+        zero_age = round(time.time() - zero_ts, 2) if zero_ts > 0.0 else 0.0
+        avg_s = (
+            round(self.stats.total_stone_kill_sec / self.stats.stones_broken, 1)
+            if self.stats.stones_broken > 0
+            else 0.0
+        )
+        return {
+            "mode": self.mode,
+            "farm_state": self._farm_state,
+            "sub_state": self.sub_state,
+            "fps": round(self._dbg_last_fps, 1),
+            "infer_ms": round(self._dbg_last_infer_ms, 1),
+            "active_farm_sec": round(self.stats.active_farm_sec, 1),
+            "stones_broken": self.stats.stones_broken,
+            "avg_kill_sec": avg_s,
+            "bot_check": self.stats.bot_count_text(),
+            "last_ocr_target": self._dbg_last_ocr,
+            "world_scroll": self._dbg_world_scroll,
+            "center_combat": self._dbg_center_combat,
+            "player_xy": self.navigator.player_xy,
+            "nav_walkable": self.navigator.walkable_count,
+            "nav_blocked": self.navigator.blocked_count,
+            "hp_locked": bool(getattr(hp, "_locked", False)),
+            "hp_locked_via_ix": bool(getattr(hp, "_locked_via_ix", False)),
+            "hp_ix_scale": float(getattr(hp, "_ix_scale", 1.0)),
+            "hp_ix_scale_confirmed": bool(getattr(hp, "_ix_scale_confirmed", False)),
+            "hp_last_ix_score": round(float(getattr(hp, "_last_ix_score", 0.0)), 3),
+            "hp_bar_rect": getattr(hp, "_bar_rect", None),
+            "hp_ix_pos": getattr(hp, "_ix_pos", None),
+            "hp_inner_bar_pct": getattr(hp, "_last_inner_bar_pct", None),
+            "hp_initial_pct": getattr(hp, "_initial_hp_pct", None),
+            "hp_min_pct": getattr(hp, "_min_hp_pct", None),
+            "hp_ever_damaged": bool(getattr(hp, "_ever_damaged", False)),
+            "hp_zero_age_sec": zero_age,
+            "hp_stall_min_pct": self._hp_stall_min_pct,
+        }
 
     def _dbg(self, msg: str) -> None:
         """Append a clean timestamped Turkish event line to the live GUI debugger (3h / 200 lines)."""
@@ -1844,6 +1887,7 @@ class BotEngine:
             self._dbg_last_status = target_status
             self._dbg_world_scroll = world_scrolling
             self._dbg_center_combat = center_combat_active
+            self._dbg_last_infer_ms = infer_ms
 
             if mode == "WATCH_ONLY":
                 self._step_watch_only(captured, dets, chosen, target_status)
@@ -1853,6 +1897,7 @@ class BotEngine:
             now_perf = time.perf_counter()
             dt = max(1e-4, now_perf - last_ts)
             fps = 0.8 * fps + 0.2 * (1.0 / dt) if fps > 0 else (1.0 / dt)
+            self._dbg_last_fps = fps
             last_ts = now_perf
             if mode == "FARMING":
                 self.stats.active_farm_sec += min(2.0, dt)

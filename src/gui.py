@@ -1814,8 +1814,9 @@ class AppGUI:
         if btn is not None:
             btn.set_style("subtle", text="Kaydediliyor...", state=tk.DISABLED)
         target_hwnd = self.engine.target_hwnd
-        recent_ev = self.engine.get_debug_events()[-40:]
-        recent_bot_ev = self.engine.get_bot_debug_events()[-30:]
+        recent_ev = self.engine.get_debug_events()
+        recent_bot_ev = self.engine.get_bot_debug_events()
+        eng_state = self.engine.get_diagnostics_snapshot()
 
         def _worker() -> None:
             try:
@@ -1824,6 +1825,7 @@ class AppGUI:
                     target_hwnd=target_hwnd,
                     recent_events=recent_ev,
                     recent_bot_events=recent_bot_ev,
+                    engine_state=eng_state,
                 )
                 err = None
             except Exception as exc:
