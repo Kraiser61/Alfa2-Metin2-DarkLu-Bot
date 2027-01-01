@@ -172,8 +172,8 @@ class AppGUI:
 
         self.root = tk.Tk()
         self.root.title("DarkLu")
-        self.root.geometry("1128x706")
-        self.root.minsize(1010, 678)
+        self.root.geometry("1128x712")
+        self.root.minsize(1010, 708)
         self.root.configure(bg=BG_APP)
         self._app_icon, self._brand_icon = _apply_app_icon(self.root)
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -325,8 +325,8 @@ class AppGUI:
             text="Hakkında",
             command=self._open_about,
             style="subtle",
-            height=22,
-            width=72,
+            height=23,
+            width=74,
             font=(self._ui_font, 8, "bold"),
             cut=5,
             parent_bg=BG_APP,
@@ -526,7 +526,10 @@ class AppGUI:
         right.grid(row=0, column=1, sticky="nsew")
         right.grid_propagate(False)
         right.columnconfigure(0, weight=1)
-        right.rowconfigure(1, weight=1)
+        right.rowconfigure(0, weight=0)
+        right.rowconfigure(1, weight=0)
+        right.rowconfigure(2, weight=0)
+        right.rowconfigure(3, weight=1)
 
         # ---- Card 1: Oyun Penceresi ----
         win_panel = NotchedPanel(
@@ -615,10 +618,10 @@ class AppGUI:
             parent_bg=BG_APP,
             notch_cut=9,
             pad_x=13,
-            pad_y=10,
+            pad_y=11,
             ornate_corners=True,
         )
-        mode_panel.grid(row=1, column=0, sticky="nsew", pady=(0, 9))
+        mode_panel.grid(row=1, column=0, sticky="ew", pady=(0, 10))
 
         mode_hdr = tk.Frame(mode_panel.body, bg=BG_CARD)
         mode_hdr.pack(fill=tk.X, pady=(0, 2))
@@ -656,12 +659,12 @@ class AppGUI:
         rules_box = tk.Frame(
             mode_panel.body,
             bg=BG_INSET,
-            padx=10,
-            pady=7,
+            padx=11,
+            pady=10,
             highlightthickness=1,
             highlightbackground="#332328",
         )
-        rules_box.pack(fill=tk.BOTH, expand=True)
+        rules_box.pack(fill=tk.X)
         rules_box.columnconfigure(1, weight=1)
 
         # Row 0: Harita Segmented Control
@@ -686,7 +689,7 @@ class AppGUI:
         )
         self.map_seg.grid(row=0, column=1, sticky="e", pady=1)
 
-        tk.Frame(rules_box, bg=BORDER_SUBTLE, height=1).grid(row=1, column=0, columnspan=2, sticky="ew", pady=4)
+        tk.Frame(rules_box, bg=BORDER_SUBTLE, height=1).grid(row=1, column=0, columnspan=2, sticky="ew", pady=7)
 
         # Row 2: Menzil Sınırı Segmented Control
         tk.Label(
@@ -710,7 +713,7 @@ class AppGUI:
         )
         self.dist_seg.grid(row=2, column=1, sticky="e", pady=1)
 
-        tk.Frame(rules_box, bg=BORDER_SUBTLE, height=1).grid(row=3, column=0, columnspan=2, sticky="ew", pady=4)
+        tk.Frame(rules_box, bg=BORDER_SUBTLE, height=1).grid(row=3, column=0, columnspan=2, sticky="ew", pady=7)
 
         # Row 4: Editable Vazgeçme (HP stall timeout)
         tk.Label(
@@ -739,7 +742,7 @@ class AppGUI:
             font=(self._mono_font, 8),
         ).pack(side=tk.LEFT)
 
-        tk.Frame(rules_box, bg=BORDER_SUBTLE, height=1).grid(row=5, column=0, columnspan=2, sticky="ew", pady=4)
+        tk.Frame(rules_box, bg=BORDER_SUBTLE, height=1).grid(row=5, column=0, columnspan=2, sticky="ew", pady=7)
 
         # Row 6: Editable Terk Manevrası
         tk.Label(
@@ -798,9 +801,9 @@ class AppGUI:
             font=(self._mono_font, 8),
         ).pack(side=tk.LEFT)
 
-        # Row 8: Editable Metin Taraması (angle configurable by user; steps = round(360 / angle))
+        # Row 8: Editable Metin Taraması (fixed 12 steps, user configures angle per step)
         tk.Frame(rules_box, bg=BORDER_SUBTLE, height=1).grid(
-            row=7, column=0, columnspan=2, sticky="ew", pady=4
+            row=7, column=0, columnspan=2, sticky="ew", pady=7
         )
         tk.Label(
             rules_box,
@@ -815,10 +818,9 @@ class AppGUI:
         scan_wrap.grid(row=8, column=1, sticky="e", pady=2)
 
         init_scan_deg = max(10.0, min(180.0, float(getattr(self.config, "cam_turn_angle_deg", 30.0))))
-        self._scan_steps_var = tk.StringVar(value=f"{max(1, int(round(360.0 / init_scan_deg)))} × ")
         tk.Label(
             scan_wrap,
-            textvariable=self._scan_steps_var,
+            text="12 × ",
             bg=BG_INSET,
             fg=TEXT_SECONDARY,
             font=(self._mono_font, 8),
@@ -835,7 +837,6 @@ class AppGUI:
             180.0,
             "Tarama açısı",
             "°",
-            on_change=self._update_scan_steps_label,
         )
         walk_lbl = self._fmt_num(float(getattr(self.config, "roam_walk_duration_sec", 4.0)))
         tk.Label(
@@ -852,10 +853,14 @@ class AppGUI:
             parent_bg=BG_APP,
             notch_cut=9,
             pad_x=13,
-            pad_y=10,
+            pad_y=12,
             ornate_corners=True,
         )
         ctrl_panel.grid(row=2, column=0, sticky="ew")
+
+        # Subtle bottom crest spacer absorbs extra height gracefully so no card stretches empty
+        spacer = tk.Frame(right, bg=BG_APP)
+        spacer.grid(row=3, column=0, sticky="nsew")
 
         make_section_header(
             ctrl_panel.body, "KONTROL", bg=BG_CARD, font=(self._ui_font, 8, "bold")
@@ -2110,11 +2115,6 @@ class AppGUI:
         entry.bind("<FocusOut>", lambda _e: _apply(normalize=True))
         entry.bind("<Return>", lambda _e: (_apply(normalize=True), self.root.focus_set()))
 
-    def _update_scan_steps_label(self, angle_deg: float) -> None:
-        if hasattr(self, "_scan_steps_var"):
-            deg = max(10.0, min(180.0, float(angle_deg)))
-            self._scan_steps_var.set(f"{max(1, int(round(360.0 / deg)))} × ")
-
     def _open_about(self) -> None:
         """Open a clean, theme-matched Hakkında window explaining every UI control in simple Turkish."""
         if self._about_win is not None and self._about_win.winfo_exists():
@@ -2194,8 +2194,8 @@ class AppGUI:
             ("Metine gidip yazdığın saniye boyunca canını %97'nin altına düşüremezse (örnek: takıldı veya vuramıyor) o metinden vazgeçer ve üstteki can barını kapatır.\n", "d"),
             ("• Terk Manevrası (açı° + sn): ", "k"),
             ("Metinden vazgeçtikten sonra kamerayı yazdığın açı kadar döndürür ve yazdığın saniye kadar ileri yürüyüp yeni bölgeye geçer.\n", "d"),
-            ("• Metin Taraması (açı° + sn): ", "k"),
-            ("Ekranda metin görmüyorsa her adımda kamerayı yazdığın açı kadar çevirerek 360° etrafa bakar (360 / açı = adım sayısı). Yine bulamazsa ileri yürüyüp tekrar arar.\n\n", "d"),
+            ("• Metin Taraması (12 × açı° + sn): ", "k"),
+            ("Ekranda metin görmüyorsa sabit 12 adım boyunca kamerayı yazdığın açı kadar çevirerek etrafa bakar (örnek: 30° girersen toplam 360° tam tur döner). Yine bulamazsa ileri yürüyüp tekrar arar.\n\n", "d"),
             ("KONTROL BUTONLARI VE TUŞLAR\n", "h"),
             ("• Başlat / Durdur (Num7 / Num8): ", "k"),
             ("Botu başlatır veya durdurur. NumLock açık olmalıdır.\n", "d"),

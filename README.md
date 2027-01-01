@@ -43,7 +43,7 @@ DarkLu_Setup.exe --silent "C:\Users\<kullanici>\Desktop\DarkLu"
 
 1. **Alfa2** oyununu aç.
 2. **DarkLu**'yu aç ve listeden oyun penceresini seç.
-3. Sağ panelden bulunduğun **Haritayı** (`Genel` / `Sohan` / `Kızıl Orman`), **Menzili** (`20m` / `25m` / `30m`), **Takılma süresini** (sn) ve **Terk manevrasını** (açı / sn) ayarla.
+3. Sağ panelden bulunduğun **Haritayı** (`Genel` / `Sohan` / `Kızıl Orman`), **Menzili** (`20m` / `25m` / `30m`), **Vazgeçme süresini** (sn), **Terk manevrasını** (açı / sn) ve **Metin Taraması** açısını (sabit `12` adım) ayarla.
 4. Klavyeden **`Num 7`**'ye bas (veya **Başlat** butonuna tıkla) - bot çalışmaya başlar.
 
 | Tuş / Buton | Ne Yapar? |
@@ -51,10 +51,11 @@ DarkLu_Setup.exe --silent "C:\Users\<kullanici>\Desktop\DarkLu"
 | **`Num 7` / Başlat** | Botu başlatır / durdurur *(aynı buton)* |
 | **`Num 8`** | Botu tamamen durdurur |
 | **`Num 9` / Önizleme** | Sadece canlı önizleme açar/kapatır *(tıklama yapmaz)* |
-| **`Num 4` / Sustur** | Çalan alarm sesini susturur *(elle çözünce devam eder)* |
+| **`Num 4` / Alarmı Sustur** | Çalan alarm sesini susturur *(elle çözünce devam eder)* |
 | **Alarm Sesi** tiki | Alarm durumunda ses çıkıp çıkmayacağını açıp kapatır |
+| **Hakkında** | Sağ üstte versiyon yanında; tüm buton ve ayarların kısa kullanım rehberini açar |
 | **Güncelle** | GitHub'daki son sürümü kontrol eder, varsa indirip yeniden başlatır |
-| **Canlı Debugger** | Sistem (`YOLO GPU/CPU`, `OCR`, `DPI`), durum, son 3 saat / 200 satır olay ve bot kontrol günlükleri |
+| **Debugger** | Sistem (`YOLO GPU/CPU`, `OCR`, `DPI`), durum, son 3 saat / 200 satır olay ve bot kontrol günlükleri |
 | **Tanı Kaydet** | GPU/CUDA/ONNX/OCR, ayarlar ve son Debugger olaylarını seçtiğin yere `.txt` olarak kaydeder |
 
 ---
@@ -63,9 +64,9 @@ DarkLu_Setup.exe --silent "C:\Users\<kullanici>\Desktop\DarkLu"
 
 - **En yakındaki metine gider:** Seçtiğin menzil içindeki en yakın metin taşına tıklayıp kırılana kadar keser.
 - **Başkasının kestiğini atlar:** Canı zaten **`%95`'in altında** olan metinlere bulaşmaz, durur, üstteki `[X]` butonundan hedef panelini kapatıp başka taş arar.
-- **Hasar veremediğini bırakır:** Taşa ulaşıp belirlediğin **takılma süresinde** (varsayılan `12 sn`) canını **`%97`'nin altına** düşüremezse karakteri durdurur, üstteki hedef panelini `[X]` ile kapatır *(dönüş/yürüme sonunda hâlâ açıksa tekrar kapatır)*, belirlediğin açı kadar dönüp yürüyerek uzaklaşır.
+- **Hasar veremediğini bırakır:** Taşa ulaşıp belirlediğin **Vazgeçme süresinde** (varsayılan `12 sn`) canını **`%97`'nin altına** düşüremezse karakteri durdurur, üstteki hedef panelini `[X]` ile kapatır *(dönüş/yürüme sonunda hâlâ açıksa tekrar kapatır)*, belirlediğin açı kadar dönüp yürüyerek uzaklaşır.
 - **Gerçek panel doğrulaması:** OCR doğrulama açıkken yalnızca `[i][X]` simgeli gerçek üst hedef paneline kilitlenir; ekranda HP barı yokken sahte `%100` kilidi atmaz.
-- **Etrafı tarar & duvardan kurtulur:** Ekranda taş yoksa `360°` tarayıp yürür; duvara/köşeye takılırsa otomatik yön değiştirip kurtulur.
+- **Etrafı tarar & duvardan kurtulur:** Ekranda taş yoksa sabit `12` adımda seçtiğin açı kadar dönerek tarar *(ör. `30°` ile `360°`)*, bulamazsa yürür; duvara/köşeye takılırsa otomatik yön değiştirip kurtulur.
 - **Harita seçimi:**
   - **`Sohan`**: Sohan Dağı'nda kullan *(kar ve buz yaratıklarını taş sanmaması için)*.
   - **`Kızıl Orman`**: Kızıl Orman'da kullan *(`kizil_orman.onnx` modelini de devreye alır; 20–25m menzil önerilir)*.
@@ -95,7 +96,7 @@ DarkLu_Setup.exe --silent "C:\Users\<kullanici>\Desktop\DarkLu"
 | Alarm çalıyor | **`Num 4`**'e bas (ses susar), doğrulamayı elle çöz. Bitince bot kendi devam eder. |
 | Farklı haritaya geçtin | Sağ panelden harita profilini değiştir *(botu kapatman gerekmez)*. |
 | Yeni sürüm geldi | Uygulamadaki **`Güncelle`** butonuna bas (veya `DarkLu_Setup.exe`'yi çalıştır); ayarların ve harita verilerin korunur. |
-| GPU/CPU veya hata şüphesi | **Canlı Debugger → Tanı Kaydet** ile rapor alıp paylaş. |
+| GPU/CPU veya hata şüphesi | **Debugger → Tanı Kaydet** ile rapor alıp paylaş. |
 
 ---
 

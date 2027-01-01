@@ -1,9 +1,9 @@
 {
-    "version":  "4.1.13",
+    "version":  "5.0.0",
     "repo":  "Kraiser61/Alfa2-Metin2-DarkLu-Bot",
     "version_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/latest/download/version.json",
-    "zip_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/download/v4.1.13/darklu_patch_v4.1.13.zip",
-    "sha256":  "AEF1C667B3513F8767E981A9CEBC209565E76B8ADC227FF3CE7ABE8EE59B3567",
+    "zip_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/download/v5.0.0/darklu_patch_v5.0.0.zip",
+    "sha256":  "8EDC35D5CDC40164CCD2669C9DEE0ECB9D977199FD876997A146440340ADADDB",
     "deps_changed":  true,
-    "notes":  "Arayuz duzeltmeleri: Debugger adi kisaltildi, Alarm Sesi/Sustur/Test hizalandi, Kirilan Tas rengi esitlendi, metin keserken gecen sure eklendi, sag ustte Hakkinda rehber penceresi eklendi, temaya uygun oyun pencere secici yapildi, Takilma Kurali-\u003eVazgecme, Tarama Turu-\u003eMetin Taramasi (aci ayarlanabilir), Dolu Metin kaldirildi, Num4: Alarmi Sustur yapildi."
+    "notes":  "DarkLu v5.0.0: Dolu Metin kaldirildiktan sonra kalan bosluk temizlendi ve sag/sol panel alt hizalari piksel duzeyinde esitlendi. Metin Taramasi adim sayisi sabit 12 olarak kilitlendi (yalnizca aci ayarlanabilir) ve Hakkinda rehberi ile README.md buna gore guncellendi."
 }

@@ -12,6 +12,7 @@
   "attack_duration_sec": 16.0,
   "roam_walk_duration_sec": 4.0,
   "cam_turn_step_sec": 0.32,
+  "cam_turn_angle_deg": 30.0,
   "max_metin_distance_m": 25.0,
   "hp_stall_timeout_sec": 8.0,
   "hp_stall_min_drop_pct": 3.0,

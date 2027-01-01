@@ -1562,9 +1562,9 @@ class BotEngine:
             self._farm_state = "SEARCHING"
 
     def _scan_turn_params(self) -> tuple[float, int, float]:
-        """Return (step_angle_deg, steps_per_360, hold_duration_sec) from config."""
+        """Return (step_angle_deg, fixed_12_steps, hold_duration_sec) from config."""
         turn_deg = max(10.0, min(180.0, float(getattr(self.config, "cam_turn_angle_deg", 30.0))))
-        total_steps = max(1, int(round(360.0 / turn_deg)))
+        total_steps = 12
         base_step = max(0.15, min(0.60, float(getattr(self.config, "cam_turn_step_sec", 0.32))))
         turn_dur = base_step * (turn_deg / 30.0)
         return turn_deg, total_steps, turn_dur
