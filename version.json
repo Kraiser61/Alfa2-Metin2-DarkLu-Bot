@@ -1,9 +1,9 @@
 {
-    "version":  "5.0.0",
+    "version":  "5.0.1",
     "repo":  "Kraiser61/Alfa2-Metin2-DarkLu-Bot",
     "version_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/latest/download/version.json",
-    "zip_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/download/v5.0.0/darklu_patch_v5.0.0.zip",
-    "sha256":  "8EDC35D5CDC40164CCD2669C9DEE0ECB9D977199FD876997A146440340ADADDB",
-    "deps_changed":  true,
-    "notes":  "DarkLu v5.0.0: Dolu Metin kaldirildiktan sonra kalan bosluk temizlendi ve sag/sol panel alt hizalari piksel duzeyinde esitlendi. Metin Taramasi adim sayisi sabit 12 olarak kilitlendi (yalnizca aci ayarlanabilir) ve Hakkinda rehberi ile README.md buna gore guncellendi."
+    "zip_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/download/v5.0.1/darklu_patch_v5.0.1.zip",
+    "sha256":  "E87D8F74D04488F6CC9C70B2C9B394A95A2A817D86AB4477C172147A8751D5D9",
+    "deps_changed":  false,
+    "notes":  "DarkLu v5.0.1: Pencere boyutlandirma (kose surukleme) takilmalari giderildi ve arayuz farkli pencere boyutlarina otomatik uyum saglayacak sekilde optimize edildi. Surukleme sirasinda hafif vektor onizleme + birakinca 2x netlestirme (NotchedPanel, CraftButton, CraftSegmentBar), akici onizleme olcekleme (1280x720 tavan), dikey suruklemede sabit yukseklikli sag sutun ve piksel olcumlu DURUM/banner kirpma eklendi."
 }

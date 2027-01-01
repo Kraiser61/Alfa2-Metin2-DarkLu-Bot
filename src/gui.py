@@ -169,6 +169,17 @@ class AppGUI:
         self._upd_anim_after: Optional[str] = None
         self._upd_widgets: dict[str, tk.Misc] = {}
         self._upd_bar_fill_id: Optional[int] = None
+        self._preview_resize_fast_after: Optional[str] = None
+        self._preview_resize_hq_after: Optional[str] = None
+        self._layout_after: Optional[str] = None
+        self._last_root_size: tuple[int, int] = (0, 0)
+        self._cur_right_w: int = 360
+        self._cur_card_gap: int = 9
+        self._cur_deck_w: int = 720
+        self._raw_state_text: str = "Hazır"
+        self._raw_banner_text: str = (
+            "Sistem hazır — pencere seçip Başlat (Num7) veya Önizleme (Num9) ile devam edin"
+        )
 
         self.root = tk.Tk()
         self.root.title("DarkLu")
@@ -179,6 +190,8 @@ class AppGUI:
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
         self._ui_font, self._mono_font, self._display_font = _pick_fonts(self.root)
+        self._state_font_obj = tkfont.Font(root=self.root, family=self._mono_font, size=9, weight="bold")
+        self._banner_font_obj = tkfont.Font(root=self.root, family=self._ui_font, size=9)
         self._configure_ttk_styles()
         self._build_ui()
         _apply_win11_dark_titlebar(self.root)
@@ -282,6 +295,7 @@ class AppGUI:
     def _build_ui(self) -> None:
         outer = tk.Frame(self.root, bg=BG_APP, padx=14, pady=10)
         outer.pack(fill=tk.BOTH, expand=True)
+        outer.bind("<Configure>", self._on_outer_configure)
 
         # ---- SLEEK TOP CREST BAR (Brand Emblem + Version — zero OCR trigger keywords!) ----
         top_bar = tk.Frame(outer, bg=BG_APP)
@@ -346,6 +360,7 @@ class AppGUI:
         body.columnconfigure(0, weight=1)
         body.columnconfigure(1, weight=0, minsize=360)
         body.rowconfigure(0, weight=1)
+        self._body_frame = body
 
         # =====================================================================
         # LEFT COLUMN — Canlı Önizleme & Oyun Bilgi Ekranı
@@ -412,6 +427,7 @@ class AppGUI:
             ornate_corners=True,
         )
         self.status_deck.grid(row=1, column=0, sticky="ew", pady=(10, 0))
+        self.status_deck.bind("<Configure>", self._on_status_deck_configure, add="+")
 
         # Status Banner Row (clickable to silence active alarm)
         self.banner_frame = tk.Frame(
@@ -470,11 +486,11 @@ class AppGUI:
         # 5 Carved Live Game Info Tiles
         telem_row = tk.Frame(self.status_deck.body, bg=BG_CARD)
         telem_row.pack(fill=tk.X)
-        telem_row.columnconfigure(0, weight=4)
-        telem_row.columnconfigure(1, weight=1)
-        telem_row.columnconfigure(2, weight=3)
-        telem_row.columnconfigure(3, weight=2)
-        telem_row.columnconfigure(4, weight=1)
+        telem_row.columnconfigure(0, weight=4, minsize=128)
+        telem_row.columnconfigure(1, weight=0, minsize=62)
+        telem_row.columnconfigure(2, weight=0, minsize=166)
+        telem_row.columnconfigure(3, weight=1, minsize=82)
+        telem_row.columnconfigure(4, weight=0, minsize=52)
 
         self._t_state_var = tk.StringVar(value="Hazır")
         self._t_elapsed_var = tk.StringVar(value="00:00")
@@ -492,6 +508,7 @@ class AppGUI:
             ("KONUM", self._t_coord_var, TEXT_GOLD),
             ("FPS", self._t_fps_var, TEXT_SECONDARY),
         ]
+        self._state_cell: Optional[tk.Frame] = None
         for col_i, (label_txt, var, val_fg) in enumerate(metrics):
             cell = tk.Frame(
                 telem_row,
@@ -502,6 +519,9 @@ class AppGUI:
                 highlightbackground="#2C1E23",
             )
             cell.grid(row=0, column=col_i, sticky="ew", padx=(0 if col_i == 0 else 6, 0))
+            if col_i == 0:
+                self._state_cell = cell
+                cell.bind("<Configure>", self._on_state_cell_configure, add="+")
             tk.Label(
                 cell,
                 text=label_txt,
@@ -521,15 +541,14 @@ class AppGUI:
 
         # =====================================================================
         # RIGHT COLUMN — Pencere, Mod Seçenekleri ve Tüm Butonlar
+        # sticky="new" + fixed natural height keeps right column's geometry
+        # constant during vertical drag so Win32/Tk doesn't repaint ~80 widgets!
         # =====================================================================
         right = tk.Frame(body, bg=BG_APP, width=360)
-        right.grid(row=0, column=1, sticky="nsew")
-        right.grid_propagate(False)
+        right.grid(row=0, column=1, sticky="new")
         right.columnconfigure(0, weight=1)
-        right.rowconfigure(0, weight=0)
-        right.rowconfigure(1, weight=0)
-        right.rowconfigure(2, weight=0)
-        right.rowconfigure(3, weight=1)
+        self._right_col = right
+        self._right_base_h: int = 636
 
         # ---- Card 1: Oyun Penceresi ----
         win_panel = NotchedPanel(
@@ -541,6 +560,7 @@ class AppGUI:
             ornate_corners=True,
         )
         win_panel.grid(row=0, column=0, sticky="ew", pady=(0, 9))
+        self._win_panel = win_panel
 
         make_section_header(
             win_panel.body, "OYUN PENCERESİ", bg=BG_CARD, font=(self._ui_font, 8, "bold")
@@ -553,11 +573,13 @@ class AppGUI:
         self.win_pick_frame = tk.Frame(
             win_row,
             bg=BG_INSET,
+            height=30,
             highlightthickness=1,
             highlightbackground=BORDER_IRON,
             cursor="hand2",
         )
         self.win_pick_frame.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 7))
+        self.win_pick_frame.pack_propagate(False)
         self.win_pick_label = tk.Label(
             self.win_pick_frame,
             textvariable=self.window_var,
@@ -622,6 +644,7 @@ class AppGUI:
             ornate_corners=True,
         )
         mode_panel.grid(row=1, column=0, sticky="ew", pady=(0, 10))
+        self._mode_panel = mode_panel
 
         mode_hdr = tk.Frame(mode_panel.body, bg=BG_CARD)
         mode_hdr.pack(fill=tk.X, pady=(0, 2))
@@ -645,7 +668,7 @@ class AppGUI:
             highlightbackground="#22573E",
         ).pack(side=tk.RIGHT)
 
-        tk.Label(
+        self._mode_desc_lbl = tk.Label(
             mode_panel.body,
             text="Yakındaki metini seçer, kırılana kadar keser ve sıradakine geçer.",
             bg=BG_CARD,
@@ -654,7 +677,15 @@ class AppGUI:
             justify=tk.LEFT,
             anchor="w",
             wraplength=316,
-        ).pack(fill=tk.X, pady=(1, 7))
+        )
+        self._mode_desc_lbl.pack(fill=tk.X, pady=(1, 7))
+        mode_panel.body.bind(
+            "<Configure>",
+            lambda e: self._mode_desc_lbl.configure(wraplength=max(220, int(e.width) - 6))
+            if int(e.width) > 120
+            else None,
+            add="+",
+        )
 
         rules_box = tk.Frame(
             mode_panel.body,
@@ -858,10 +889,6 @@ class AppGUI:
         )
         ctrl_panel.grid(row=2, column=0, sticky="ew")
 
-        # Subtle bottom crest spacer absorbs extra height gracefully so no card stretches empty
-        spacer = tk.Frame(right, bg=BG_APP)
-        spacer.grid(row=3, column=0, sticky="nsew")
-
         make_section_header(
             ctrl_panel.body, "KONTROL", bg=BG_CARD, font=(self._ui_font, 8, "bold")
         ).pack(fill=tk.X, pady=(0, 7))
@@ -1017,6 +1044,13 @@ class AppGUI:
                 fg=TEXT_SECONDARY,
                 font=(self._ui_font, 8),
             ).pack(side=tk.LEFT)
+
+        # Lock right column to exact 360px width & its measured natural height so
+        # vertical window drags never force Win32/Tk to repaint right-side widgets.
+        self.root.update_idletasks()
+        self._right_base_h = max(620, int(right.winfo_reqheight()))
+        right.configure(width=360, height=self._right_base_h)
+        right.grid_propagate(False)
 
     # =========================================================================
     # Secondary Window 1: Canlı Debugger (Metin2 Crimson & Gold Theme)
@@ -1962,24 +1996,149 @@ class AppGUI:
             self.preview_canvas.create_line(cx + 30, cy, cx + 88, cy, fill="#332227", width=1)
         )
 
+    @staticmethod
+    def _ellipsize_px(text: str, font_obj: tkfont.Font, max_px: int) -> str:
+        if max_px <= 24 or not text or font_obj.measure(text) <= max_px:
+            return text
+        ell_w = font_obj.measure("…")
+        target = max(8, max_px - ell_w)
+        lo, hi = 1, len(text)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if font_obj.measure(text[:mid]) <= target:
+                lo = mid
+            else:
+                hi = mid - 1
+        return text[:lo].rstrip() + "…"
+
+    def _on_outer_configure(self, event) -> None:
+        w, h = int(event.width), int(event.height)
+        if w < 400 or h < 300 or (w, h) == self._last_root_size:
+            return
+        self._last_root_size = (w, h)
+        if self._layout_after is not None:
+            try:
+                self.root.after_cancel(self._layout_after)
+            except Exception:
+                pass
+        # Debounce structural right-column width & spacing adjustments so dragging stays silky smooth
+        self._layout_after = self.root.after(85, self._apply_responsive_layout)
+
+    def _apply_responsive_layout(self) -> None:
+        self._layout_after = None
+        if self._closed:
+            return
+        w = max(1010, self.root.winfo_width())
+        h = max(708, self.root.winfo_height())
+
+        # Scale right column cleanly on wide/maximized screens while preserving 1128px default (360px)
+        target_rw = 360 if w <= 1220 else min(416, max(360, int(w * 0.285)))
+        if abs(target_rw - self._cur_right_w) >= 8:
+            self._cur_right_w = target_rw
+            self._body_frame.columnconfigure(1, minsize=target_rw)
+            self._right_col.configure(width=target_rw)
+
+        # Gently relax vertical card rhythm on tall screens without detaching KONTROL from Mode card
+        target_gap = 9 if h < 800 else (11 if h < 900 else 13)
+        if target_gap != self._cur_card_gap:
+            self._cur_card_gap = target_gap
+            self._win_panel.grid_configure(pady=(0, target_gap))
+            self._mode_panel.grid_configure(pady=(0, target_gap + 1))
+            extra_h = 2 * (target_gap - 9)
+            self._right_col.configure(height=self._right_base_h + extra_h)
+
+        self._refresh_responsive_texts()
+
+    def _on_status_deck_configure(self, event=None) -> None:
+        w = int(event.width) if event is not None else self.status_deck.winfo_width()
+        if w < 200 or abs(w - self._cur_deck_w) < 8:
+            return
+        self._cur_deck_w = w
+        self._refresh_responsive_texts()
+
+    def _on_state_cell_configure(self, event=None) -> None:
+        if self._closed:
+            return
+        self._refresh_responsive_texts()
+
+    def _refresh_responsive_texts(self) -> None:
+        # Pixel-accurate truncation using actual rendered font metrics (zero clipping at any DPI/width)
+        state_w = 0
+        if self._state_cell is not None:
+            try:
+                state_w = int(self._state_cell.winfo_width())
+            except Exception:
+                state_w = 0
+        if state_w < 80:
+            state_w = max(120, self._cur_deck_w - 415)
+        self._t_state_var.set(self._ellipsize_px(self._raw_state_text, self._state_font_obj, state_w - 20))
+
+        banner_w = 0
+        try:
+            bf_w = int(self.banner_frame.winfo_width())
+            pill_w = int(self.mode_pill.winfo_width())
+            if bf_w > 180 and pill_w > 20:
+                banner_w = bf_w - pill_w - 58
+        except Exception:
+            banner_w = 0
+        if banner_w < 120:
+            banner_w = max(240, self._cur_deck_w - 175)
+        self.banner_label.configure(
+            text=self._ellipsize_px(self._raw_banner_text, self._banner_font_obj, banner_w)
+        )
+
     def _recenter_placeholder(self, event=None) -> None:
-        w = max(1, self.preview_canvas.winfo_width())
-        h = max(1, self.preview_canvas.winfo_height())
+        w = max(1, int(event.width) if event is not None else self.preview_canvas.winfo_width())
+        h = max(1, int(event.height) if event is not None else self.preview_canvas.winfo_height())
         if self._photo is None and self._placeholder_id is not None:
             self._draw_idle_emblem(w, h)
             if self._placeholder_title_id is not None:
                 self.preview_canvas.coords(self._placeholder_title_id, w // 2, h // 2 + 4)
             self.preview_canvas.coords(self._placeholder_id, w // 2, h // 2 + 32)
+            self.preview_canvas.itemconfigure(self._placeholder_id, width=max(240, w - 48))
         elif self._last_preview_pil is not None and self._canvas_img_id is not None and w > 40 and h > 40:
-            self._draw_preview_pil(self._last_preview_pil, w, h)
+            # Instant 0ms recenter during active drag; throttle fast preview resize + HQ settle
+            self.preview_canvas.coords(self._canvas_img_id, w // 2, h // 2)
+            if self._preview_resize_fast_after is None:
+                self._preview_resize_fast_after = self.root.after(28, self._flush_fast_preview_resize)
+            if self._preview_resize_hq_after is not None:
+                try:
+                    self.root.after_cancel(self._preview_resize_hq_after)
+                except Exception:
+                    pass
+            self._preview_resize_hq_after = self.root.after(130, self._flush_hq_preview_resize)
 
-    def _draw_preview_pil(self, img: Image.Image, cw: int, ch: int) -> None:
+    def _flush_fast_preview_resize(self) -> None:
+        self._preview_resize_fast_after = None
+        if self._closed or self._last_preview_pil is None:
+            return
+        cw = self.preview_canvas.winfo_width()
+        ch = self.preview_canvas.winfo_height()
+        if cw > 40 and ch > 40:
+            self._draw_preview_pil(self._last_preview_pil, cw, ch, resample=Image.Resampling.NEAREST)
+
+    def _flush_hq_preview_resize(self) -> None:
+        self._preview_resize_hq_after = None
+        if self._closed or self._last_preview_pil is None:
+            return
+        cw = self.preview_canvas.winfo_width()
+        ch = self.preview_canvas.winfo_height()
+        if cw > 40 and ch > 40:
+            self._draw_preview_pil(self._last_preview_pil, cw, ch, resample=Image.Resampling.BILINEAR)
+
+    def _draw_preview_pil(
+        self,
+        img: Image.Image,
+        cw: int,
+        ch: int,
+        resample: Image.Resampling = Image.Resampling.BILINEAR,
+    ) -> None:
         scale = min(cw / max(1, img.width), ch / max(1, img.height))
         nw, nh = max(1, int(img.width * scale)), max(1, int(img.height * scale))
         if abs(img.width - nw) <= 2 and abs(img.height - nh) <= 2:
             fitted = img
         else:
-            fitted = img.resize((nw, nh), Image.Resampling.BILINEAR)
+            fitted = img.resize((nw, nh), resample)
         self._photo = ImageTk.PhotoImage(fitted)
         if self._canvas_img_id is None:
             self.preview_canvas.delete("all")
@@ -2478,7 +2637,7 @@ class AppGUI:
                 ch = self.preview_canvas.winfo_height()
                 if cw >= 160 and ch >= 90:
                     self.engine.preview_fit_aspect = True
-                    self.engine.preview_size = (min(640, cw), min(360, ch))
+                    self.engine.preview_size = (min(1280, cw), min(720, ch))
         except Exception:
             pass
 
@@ -2540,7 +2699,9 @@ class AppGUI:
             self.mode_pill.configure(
                 text=pill_txt, bg=PILL_ALARM_BG, fg=PILL_ALARM_FG, highlightbackground="#B9383E"
             )
-            self.banner_label.configure(bg=bg, fg="#FFF5F5", text=msg)
+            self._raw_banner_text = msg
+            self.banner_label.configure(bg=bg, fg="#FFF5F5")
+            self._refresh_responsive_texts()
             self._update_transport_buttons(mode)
             self._update_alarm_controls()
             return
@@ -2558,7 +2719,8 @@ class AppGUI:
             self.mode_pill.configure(
                 text="BOT ÇÖZÜLÜYOR", bg=PILL_QA_BG, fg=PILL_QA_FG, highlightbackground=BORDER_GOLD
             )
-            self.banner_label.configure(bg=BANNER_QA_BG, fg="#FEF3C7", text=detail)
+            self._raw_banner_text = detail
+            self.banner_label.configure(bg=BANNER_QA_BG, fg="#FEF3C7")
         elif mode == "FARMING":
             self.banner_frame.configure(bg=BG_INSET, highlightbackground="#254C3A")
             self.status_dot.configure(bg=BG_INSET)
@@ -2567,7 +2729,8 @@ class AppGUI:
             self.mode_pill.configure(
                 text="ÇALIŞIYOR", bg=PILL_RUN_BG, fg=PILL_RUN_FG, highlightbackground="#245C42"
             )
-            self.banner_label.configure(bg=BG_INSET, fg=TEXT_PRIMARY, text=detail)
+            self._raw_banner_text = detail
+            self.banner_label.configure(bg=BG_INSET, fg=TEXT_PRIMARY)
         elif mode == "WATCH_ONLY":
             self.banner_frame.configure(bg=BG_INSET, highlightbackground=BORDER_GOLD_DIM)
             self.status_dot.configure(bg=BG_INSET)
@@ -2576,7 +2739,8 @@ class AppGUI:
             self.mode_pill.configure(
                 text="ÖNİZLEME", bg=PILL_WATCH_BG, fg=PILL_WATCH_FG, highlightbackground=BORDER_GOLD_DIM
             )
-            self.banner_label.configure(bg=BG_INSET, fg=TEXT_PRIMARY, text=detail)
+            self._raw_banner_text = detail
+            self.banner_label.configure(bg=BG_INSET, fg=TEXT_PRIMARY)
         else:
             self.banner_frame.configure(bg=BG_INSET, highlightbackground="#332328")
             self.status_dot.configure(bg=BG_INSET)
@@ -2585,11 +2749,11 @@ class AppGUI:
             self.mode_pill.configure(
                 text="HAZIR", bg=PILL_IDLE_BG, fg=PILL_IDLE_FG, highlightbackground="#3D2C31"
             )
-            self.banner_label.configure(
-                bg=BG_INSET,
-                fg=TEXT_SECONDARY,
-                text="Sistem hazır — pencere seçip Başlat (Num7) veya Önizleme (Num9) ile devam edin",
+            self._raw_banner_text = (
+                "Sistem hazır — pencere seçip Başlat (Num7) veya Önizleme (Num9) ile devam edin"
             )
+            self.banner_label.configure(bg=BG_INSET, fg=TEXT_SECONDARY)
+        self._refresh_responsive_texts()
         self._update_transport_buttons(self.engine.mode if mode == "QA_SOLVING" else mode)
         self._update_alarm_controls()
 
@@ -2610,7 +2774,8 @@ class AppGUI:
         fps_str = f"{snap.fps:.1f}" if snap.fps > 0 else "—"
         elapsed_str = self.engine.stats.elapsed_hhmm()
         stones_str = self.engine.stats.stones_text_per_min()
-        self._t_state_var.set(snap.sub_state[:40])
+        self._raw_state_text = snap.sub_state
+        self._refresh_responsive_texts()
         self._t_elapsed_var.set(elapsed_str)
         self._t_stones_var.set(stones_str)
         self._t_coord_var.set(coord_str)
