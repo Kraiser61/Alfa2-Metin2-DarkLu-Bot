@@ -1,9 +1,9 @@
 {
-    "version":  "5.0.2",
+    "version":  "5.0.3",
     "repo":  "Kraiser61/Alfa2-Metin2-DarkLu-Bot",
     "version_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/latest/download/version.json",
-    "zip_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/download/v5.0.2/darklu_patch_v5.0.2.zip",
-    "sha256":  "9A672D63308F53D038F17BEEEB85F7568B234982AF470B74A27B4612DFA1C1B7",
+    "zip_url":  "https://github.com/Kraiser61/Alfa2-Metin2-DarkLu-Bot/releases/download/v5.0.3/darklu_patch_v5.0.3.zip",
+    "sha256":  "035AA0A99C3FF0292C2057B510D93A87B0BCA5E7E2535DC3C659D90563C7B875",
     "deps_changed":  false,
-    "notes":  "DarkLu v5.0.2: Farkli olan esya testinde koyu renkli esyalarin koyu arka planda kaybolmasi (1/9 gorulup tiklama yapilmamasi) sorunu giderildi. Mevcut parlaklik yontemi korunurken yetersiz kaldigi durumlarda CIE Lab yerel arka plan farki + ince dalga bastirma + maske agirlik merkezi yedegi devreye giriyor."
+    "notes":  "DarkLu v5.0.3: Metin tiklamalari ve oyun ici fare hareketleri mesafeye bagli rastgele sureli smooth Bezier egrisi ile insan hizina cekildi (bekleme ve basili tutma sureleri rastgelelestirildi). Sayisal ayar kutularina anlik tus dogrulamasi ve ondalik destek eklendi."
 }
