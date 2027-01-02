@@ -248,7 +248,7 @@ class BotEngine:
         fy: int,
         jitter_px: int = 2,
         clicks: int = 2,
-        fast: bool = True,
+        fast: bool = False,
     ) -> bool:
         """Click frame-space point (fx, fy) strictly blocked from ALL non-clickable Alfa2 HUD/Envanter zones."""
         if self.guard.triggered or self.mode == "PAUSED_ALARM":
@@ -1163,7 +1163,7 @@ class BotEngine:
                             self.input.key_up(k)
                         except Exception:
                             pass
-                if not self._safe_frame_click(click_cap, *chosen.click_point, jitter_px=1, clicks=2, fast=True):
+                if not self._safe_frame_click(click_cap, *chosen.click_point, jitter_px=1, clicks=2, fast=False):
                     if self.guard.triggered or self.mode == "PAUSED_ALARM":
                         return
                     self.detector.add_blacklist_spot(*chosen.center, duration_sec=30.0)

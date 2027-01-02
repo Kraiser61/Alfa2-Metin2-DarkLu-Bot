@@ -760,7 +760,9 @@ class AppGUI:
         stall_wrap.grid(row=4, column=1, sticky="e", pady=2)
 
         self._stall_sec_var = tk.StringVar(value=self._fmt_num(self.config.hp_stall_timeout_sec))
-        self.ent_stall_sec = self._make_num_entry(stall_wrap, self._stall_sec_var, width=4)
+        self.ent_stall_sec = self._make_num_entry(
+            stall_wrap, self._stall_sec_var, width=4, allow_decimal=True
+        )
         self.ent_stall_sec.pack(side=tk.LEFT)
         self._bind_num_entry(
             self.ent_stall_sec, self._stall_sec_var, "hp_stall_timeout_sec", 1.0, 120.0, "Vazgeçme süresi", " sn"
@@ -813,7 +815,9 @@ class AppGUI:
         self._abandon_walk_var = tk.StringVar(
             value=self._fmt_num(getattr(self.config, "abandon_walk_sec", 4.0))
         )
-        self.ent_abandon_walk = self._make_num_entry(abandon_wrap, self._abandon_walk_var, width=3)
+        self.ent_abandon_walk = self._make_num_entry(
+            abandon_wrap, self._abandon_walk_var, width=3, allow_decimal=True
+        )
         self.ent_abandon_walk.pack(side=tk.LEFT)
         self._bind_num_entry(
             self.ent_abandon_walk,
@@ -2203,7 +2207,22 @@ class AppGUI:
         f = float(val)
         return str(int(round(f))) if abs(f - round(f)) < 1e-6 else f"{f:g}"
 
-    def _make_num_entry(self, parent: tk.Widget, var: tk.StringVar, width: int = 4) -> tk.Entry:
+    def _make_num_entry(
+        self,
+        parent: tk.Widget,
+        var: tk.StringVar,
+        width: int = 4,
+        allow_decimal: bool = False,
+    ) -> tk.Entry:
+        def _validate_num(proposed: str) -> bool:
+            if proposed == "":
+                return True
+            if allow_decimal:
+                if proposed.count(".") + proposed.count(",") > 1:
+                    return False
+                return all(ch in "0123456789.," for ch in proposed)
+            return all("0" <= ch <= "9" for ch in proposed)
+
         ent = tk.Entry(
             parent,
             textvariable=var,
@@ -2220,7 +2239,9 @@ class AppGUI:
             highlightthickness=1,
             highlightbackground="#4A362C",
             highlightcolor=BORDER_GOLD,
+            validate="key",
         )
+        ent.configure(validatecommand=(ent.register(_validate_num), "%P"))
         return ent
 
     def _bind_num_entry(

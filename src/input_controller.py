@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ctypes
+import math
 import random
 import threading
 import time
@@ -154,6 +155,47 @@ def _screen_to_abs(x: int, y: int) -> tuple[int, int]:
     return max(0, min(65535, ax)), max(0, min(65535, ay))
 
 
+# Randomized timing ranges (seconds) for natural cursor travel and clicking
+CLICK_MOVE_BASE_MIN_SEC = 0.20
+CLICK_MOVE_BASE_MAX_SEC = 0.45
+PRE_CLICK_DELAY_RANGE_SEC = (0.050, 0.120)
+CLICK_HOLD_RANGE_SEC = (0.060, 0.140)
+DOUBLE_CLICK_GAP_RANGE_SEC = (0.080, 0.160)
+
+FAST_CLICK_MOVE_RANGE_SEC = (0.100, 0.240)
+FAST_PRE_CLICK_DELAY_RANGE_SEC = (0.020, 0.050)
+FAST_CLICK_HOLD_RANGE_SEC = (0.050, 0.095)
+FAST_DOUBLE_CLICK_GAP_RANGE_SEC = (0.060, 0.105)
+
+
+def _calc_move_duration(distance_px: float, fast: bool = False) -> float:
+    """Compute a randomized, distance-scaled cursor movement duration in seconds."""
+    if fast:
+        base = 0.11 + min(0.10, max(0.0, distance_px) / 3000.0)
+        lo, hi = FAST_CLICK_MOVE_RANGE_SEC
+        return max(lo, min(hi, base * random.uniform(0.85, 1.20)))
+    if distance_px < 50.0:
+        return random.uniform(0.140, 0.220)
+    base = 0.20 + min(0.18, distance_px / 2200.0)
+    return max(CLICK_MOVE_BASE_MIN_SEC, min(CLICK_MOVE_BASE_MAX_SEC, base * random.uniform(0.85, 1.20)))
+
+
+def _send_mouse_abs(x: int, y: int) -> None:
+    ax, ay = _screen_to_abs(x, y)
+    inp = INPUT(
+        type=INPUT_MOUSE,
+        mi=MOUSEINPUT(
+            dx=ax,
+            dy=ay,
+            mouseData=0,
+            dwFlags=MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+            time=0,
+            dwExtraInfo=None,
+        ),
+    )
+    _send_inputs(inp)
+
+
 class InputController:
     """User-space mouse and keyboard controller with focus check and key tracking."""
 
@@ -183,31 +225,56 @@ class InputController:
             return 0
         return int(user32.MapVirtualKeyW(vk, 0))
 
-    def move_mouse_smooth(self, tx: int, ty: int, target_hwnd: Optional[int], duration: float = 0.09) -> None:
+    def move_mouse_smooth(
+        self,
+        tx: int,
+        ty: int,
+        target_hwnd: Optional[int],
+        duration: Optional[float] = None,
+    ) -> None:
         self.check_safety(target_hwnd)
         sx, sy = get_cursor_pos()
-        steps = max(4, int(duration / 0.012))
+        dx = tx - sx
+        dy = ty - sy
+        dist = math.hypot(dx, dy)
+        if duration is None:
+            duration = _calc_move_duration(dist, fast=False)
+        duration = max(0.04, float(duration))
+
+        if dist < 1.0:
+            self._sleep_checked(duration, target_hwnd)
+            _send_mouse_abs(tx, ty)
+            return
+
+        # Subtle quadratic Bezier curve so the cursor doesn't travel in a rigid straight line
+        cx = (sx + tx) * 0.5
+        cy = (sy + ty) * 0.5
+        if dist >= 20.0:
+            nx_perp = -dy / dist
+            ny_perp = dx / dist
+            max_offset = min(35.0, dist * 0.12)
+            offset = random.uniform(-max_offset, max_offset)
+            cx += nx_perp * offset
+            cy += ny_perp * offset
+
+        steps = max(8, int(round(duration / 0.010)))
+        weights = [random.uniform(0.75, 1.25) for _ in range(steps)]
+        weight_sum = sum(weights) or 1.0
+
         for i in range(1, steps + 1):
             self.check_safety(target_hwnd)
-            t = i / steps
-            # Smoothstep interpolation
-            ease = t * t * (3.0 - 2.0 * t)
-            nx = int(round(sx + (tx - sx) * ease))
-            ny = int(round(sy + (ty - sy) * ease))
-            ax, ay = _screen_to_abs(nx, ny)
-            inp = INPUT(
-                type=INPUT_MOUSE,
-                mi=MOUSEINPUT(
-                    dx=ax,
-                    dy=ay,
-                    mouseData=0,
-                    dwFlags=MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
-                    time=0,
-                    dwExtraInfo=None,
-                ),
-            )
-            _send_inputs(inp)
-            time.sleep(duration / steps)
+            if i == steps:
+                nx, ny = tx, ty
+            else:
+                t = i / steps
+                # Smoothstep easing along the Bezier curve
+                u = t * t * (3.0 - 2.0 * t)
+                inv = 1.0 - u
+                nx = int(round(inv * inv * sx + 2.0 * inv * u * cx + u * u * tx))
+                ny = int(round(inv * inv * sy + 2.0 * inv * u * cy + u * u * ty))
+            _send_mouse_abs(nx, ny)
+            step_sleep = duration * (weights[i - 1] / weight_sum)
+            self._sleep_checked(step_sleep, target_hwnd)
 
     def left_click(
         self,
@@ -221,18 +288,28 @@ class InputController:
         jx = random.randint(-jitter_px, jitter_px) if jitter_px > 0 else 0
         jy = random.randint(-jitter_px, jitter_px) if jitter_px > 0 else 0
         tx, ty = screen_x + jx, screen_y + jy
-        move_dur = random.uniform(0.030, 0.045) if fast else random.uniform(0.06, 0.13)
+        sx, sy = get_cursor_pos()
+        dist = math.hypot(tx - sx, ty - sy)
+        move_dur = _calc_move_duration(dist, fast=fast)
         self.move_mouse_smooth(tx, ty, target_hwnd, duration=move_dur)
+
+        settle_range = FAST_PRE_CLICK_DELAY_RANGE_SEC if fast else PRE_CLICK_DELAY_RANGE_SEC
+        self._sleep_checked(random.uniform(*settle_range), target_hwnd)
+
+        hold_range = FAST_CLICK_HOLD_RANGE_SEC if fast else CLICK_HOLD_RANGE_SEC
+        gap_range = FAST_DOUBLE_CLICK_GAP_RANGE_SEC if fast else DOUBLE_CLICK_GAP_RANGE_SEC
+
         for idx in range(max(1, clicks)):
             self.check_safety(target_hwnd)
             down = INPUT(type=INPUT_MOUSE, mi=MOUSEINPUT(0, 0, 0, MOUSEEVENTF_LEFTDOWN, 0, None))
             up = INPUT(type=INPUT_MOUSE, mi=MOUSEINPUT(0, 0, 0, MOUSEEVENTF_LEFTUP, 0, None))
             _send_inputs(down)
-            time.sleep(random.uniform(0.020, 0.035) if fast else random.uniform(0.035, 0.075))
-            _send_inputs(up)
+            try:
+                self._sleep_checked(random.uniform(*hold_range), target_hwnd)
+            finally:
+                _send_inputs(up)
             if idx + 1 < clicks:
-                gap = random.uniform(0.035, 0.055) if fast else random.uniform(0.07, 0.13)
-                self._sleep_checked(gap, target_hwnd)
+                self._sleep_checked(random.uniform(*gap_range), target_hwnd)
 
     def right_drag_camera(self, center_x: int, center_y: int, dx: int, target_hwnd: Optional[int], duration: float = 0.28) -> None:
         self.move_mouse_smooth(center_x, center_y, target_hwnd, duration=0.06)
